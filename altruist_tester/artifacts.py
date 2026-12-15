@@ -60,6 +60,17 @@ def _format_finding_line(finding: dict[str, Any]) -> str:
     return f"- [{severity}] {code}: {message}"
 
 
+def _snapshot_lines(counts: object) -> Iterator[str]:
+    if not isinstance(counts, dict):
+        return
+    for sensor, values in sorted(counts.items()):
+        if isinstance(values, dict):
+            yield (
+                f"{sensor} UART snapshots: {values.get('received')} received, "
+                f"{values.get('missed')} missed, first seq {values.get('first_seq')}"
+            )
+
+
 def _format_last_dev_metrics(metrics: dict[str, Any]) -> str:
     if not metrics:
         return "none"
@@ -202,6 +213,10 @@ def _append_final_report_details(lines: list[str], details: dict[str, Any]) -> N
                 "",
                 f"- source: {observations.get('source')}",
                 f"- valid snapshots: {observations.get('snapshots', 0)}",
+                *(
+                    f"- {line}"
+                    for line in _snapshot_lines(observations.get("snapshot_counts"))
+                ),
                 "- issues: " + json.dumps(observations.get("issues", {})),
                 "",
                 "```json",
@@ -713,6 +728,7 @@ def _append_batch_report_device_details(
             source = conflict.get("source") or "unknown"
             device_id = conflict.get("device_id") or "unknown"
             lines.append(f"    - {source}: {device_id}")
+    lines.extend(f"  {line}" for line in _snapshot_lines(device.get("snapshot_counts")))
     failed_checks = device.get("failed_checks")
     if isinstance(failed_checks, list) and failed_checks:
         checks = ", ".join(str(check) for check in failed_checks)

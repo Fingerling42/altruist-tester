@@ -515,6 +515,12 @@ See [presence semantics](sensor-log-patterns.md#physical-sensor-presence).
 
 ## Check measurement freshness and deduplication
 
+Compare the per-sensor UART snapshot counts in `batch_report.txt` with the
+contract issues in each device report. A gap can include a rejected line, so
+counting both can overstate loss. A high first sequence can reflect late
+attachment. Use the measurement and failed-cycle counters to assess the sensor
+itself. A single snapshot can carry several metrics or just a state change.
+
 Use the existing Urban/Insight profiles and expected-MAC guard. The first
 versioned UART stream is required throughout capture; inspect
 `summary.sensor_observations.source` for `serial_observation_v2` and require no
@@ -590,3 +596,9 @@ check returns WARN and does not establish measurement validity or full sensor
 acceptance. Use the ordinary profiles for full acceptance. Do not interpret
 exit 0 from an activity profile as a passed burn-in. Review the selected
 activity channels and probe evidence in summary/report.
+
+For `SENSOR_ACTIVITY_UNCONFIRMED`, check the reported reasons. An unchanged
+counter after a single snapshot means the capture only established a baseline.
+Allow time for a second acquisition. If the latest probe reports an error,
+inspect its result and error code. For stale activity, compare the reported
+age with the channel limit.

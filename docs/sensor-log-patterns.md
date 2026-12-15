@@ -270,6 +270,14 @@ a generated line is lost. cycle_seq counts completed external cycles. The old
 `errors` field is invalid; failed cycles are separate from diagnostic messages.
 An explicit `snapshot_overflow` marker fails without salvaging measurements.
 
+`snapshot_counts` groups accepted publications by profile sensor. `first_seq`
+is the first accepted snapshot number in the capture. `received` counts distinct
+accepted snapshots, including state changes. `missed` counts skipped numbers
+between accepted snapshots of the same sensor within one boot. Counts accumulate
+across boots, with a fresh sequence baseline on each boot. Rejected lines can
+overlap these gaps. Neither the unobserved prefix nor the tail contributes to
+`missed`. The sum across sensors equals `missed_snapshots`.
+
 All clocks and counters accept decimal strings or exact JSON integers, never
 booleans or floats. Clocks are monotonic boot milliseconds through 2^42−1,
 counters through 2^53−1. Negative/future values and duplicate JSON keys fail.

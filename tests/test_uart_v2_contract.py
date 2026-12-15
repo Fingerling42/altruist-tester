@@ -620,6 +620,7 @@ def test_urban_additional_sensors_are_diagnostic_until_selected(sensor, state):
     assert tracker.as_dict()["sensors"] == []
     assert tracker.as_dict()["acceptance"]["sensors"] == []
     assert tracker.as_dict()["outside_profile"] == {sensor: 1}
+    assert tracker.as_dict()["snapshot_counts"] == {}
     assert tracker.expected_settings == profile.observation_settings
 
     # Explicit selection restores full validation; UART cannot opt itself in.

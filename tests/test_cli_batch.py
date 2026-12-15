@@ -926,6 +926,11 @@ def test_batch_report_lists_all_device_findings(monkeypatch, tmp_path):
                 "verdict": "FAIL",
                 "device_identity": {},
                 "findings": findings,
+                "sensor_observations": {
+                    "snapshot_counts": {
+                        "SDS": {"first_seq": 2, "received": 15, "missed": 1}
+                    }
+                },
                 "rules": {"failed_checks": ["sensor_presence"]},
             },
         },
@@ -941,6 +946,8 @@ def test_batch_report_lists_all_device_findings(monkeypatch, tmp_path):
         f"CHECK_{index}: Finding {index}" for index in range(1, 6)
     ]
     report = (batch_dir / "batch_report.txt").read_text()
+    assert summary["devices"][0]["snapshot_counts"]["SDS"]["missed"] == 1
+    assert "SDS UART snapshots: 15 received, 1 missed, first seq 2" in report
     for index in range(1, 6):
         assert f"CHECK_{index}: Finding {index}" in report
 

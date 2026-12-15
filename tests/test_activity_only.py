@@ -144,7 +144,21 @@ def test_historical_activity_and_uart_duplicates_do_not_establish_presence():
     data = limited(attempts=1, activity=1, result="activity")
     feed(t, data)
     feed(t, data)
-    assert any(x["code"] == "SENSOR_ACTIVITY_UNCONFIRMED" for x in findings(t))
+    failure = next(x for x in findings(t) if x["code"] == "SENSOR_ACTIVITY_UNCONFIRMED")
+    assert failure["severity"] == "fail"
+    assert "only baseline snapshot received" in failure["message"]
+
+
+def test_single_gas_snapshot_reports_baseline_without_claiming_a_read_error():
+    t = SensorObservationTracker(activity_only=("BME680.gas",))
+    feed(t, limited("BME680", attempts=3, activity=3, result="activity"))
+    failure = next(
+        x for x in findings(t, tail=293) if x["code"] == "SENSOR_ACTIVITY_UNCONFIRMED"
+    )
+    assert failure["severity"] == "fail"
+    assert failure["message"] == (
+        "BME680.gas: only baseline snapshot received (activity=3)"
+    )
 
 
 @pytest.mark.parametrize(
@@ -155,7 +169,10 @@ def test_failed_or_inactive_acquisition_fails(result):
     feed(t, limited())
     feed(t, limited(at=2000, seq=2, attempts=1, result=result, previous=1000))
     assert any(
-        x["code"] == "SENSOR_ACTIVITY_UNCONFIRMED" and x["severity"] == "fail"
+        x["code"] == "SENSOR_ACTIVITY_UNCONFIRMED"
+        and x["severity"] == "fail"
+        and f"latest probe result={result}" in x["message"]
+        and "no activity increase after baseline" in x["message"]
         for x in findings(t)
     )
 
@@ -177,7 +194,9 @@ def test_activity_host_tail_does_not_depend_on_live_health():
         ),
     )
     assert any(
-        x["code"] == "SENSOR_ACTIVITY_UNCONFIRMED" for x in findings(t, tail=300)
+        x["code"] == "SENSOR_ACTIVITY_UNCONFIRMED"
+        and "stale activity (age=300s, limit=300s)" in x["message"]
+        for x in findings(t, tail=300)
     )
 
 

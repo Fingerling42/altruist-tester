@@ -869,7 +869,11 @@ Cadence and flatline retain measurement time and provenance.
 capture baselines, distinct measurement counts, maximum gaps, failure counters,
 rolling-budget evidence and complete noise-window counts. The observation summary
 also retains repeat/loss counters, bounded firmware failure history, noise
-statistics, sensor states and last successful ages. See the
+statistics, sensor states and last successful ages. Device and batch reports
+show the first UART snapshot sequence, received count and internal gaps per
+selected sensor. The same counts appear in `summary.json` under
+`sensor_observations.snapshot_counts` and in `batch_summary.json` under
+`devices[].snapshot_counts`. See the
 [versioned UART schema and limits](docs/sensor-log-patterns.md#versioned-debug-uart-observations).
 
 Choose a capture window that covers the configured sensor intervals with a

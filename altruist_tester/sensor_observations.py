@@ -34,6 +34,7 @@ class SensorObservationTracker:
     snapshots: int = 0
     duplicates: int = 0
     missed_snapshots: int = 0
+    snapshot_counts: dict[str, dict[str, int]] = field(default_factory=dict)
     unobserved_updates: int = 0
     issues: Counter = field(default_factory=Counter)
     coverage: Counter = field(default_factory=Counter)
@@ -164,11 +165,14 @@ class SensorObservationTracker:
             ):
                 self.issues["measurement_regression"] += 1
                 return {"invalid_reason": "measurement_regression"}, []
+        counts = self.snapshot_counts.setdefault(
+            sensor, {"first_seq": snapshot["snapshot_seq"], "received": 0, "missed": 0}
+        )
+        counts["received"] += 1
         if previous:
-            self.missed_snapshots += (
-                snapshot["snapshot_seq"] - previous["snapshot_seq"] - 1
-            )
-        if previous:
+            missed = snapshot["snapshot_seq"] - previous["snapshot_seq"] - 1
+            counts["missed"] += missed
+            self.missed_snapshots += missed
             delta = snapshot["failures"]["next_seq"] - previous["failures"]["next_seq"]
             visible = sum(
                 r["seq"] >= previous["failures"]["next_seq"]
@@ -177,7 +181,7 @@ class SensorObservationTracker:
             if delta > visible:
                 self.coverage["failure_tail_eviction"] += delta - visible
             if "noise" in snapshot:
-                if snapshot["snapshot_seq"] > previous["snapshot_seq"] + 1:
+                if missed:
                     self.coverage["noise_interval_loss"] += 1
                 completed = (
                     snapshot["noise"]["window_current"]["seq"]
@@ -253,6 +257,9 @@ class SensorObservationTracker:
             "snapshots": self.snapshots,
             "duplicates": self.duplicates,
             "missed_snapshots": self.missed_snapshots,
+            "snapshot_counts": {
+                sensor: counts.copy() for sensor, counts in self.snapshot_counts.items()
+            },
             "unobserved_updates": self.unobserved_updates,
             "issues": dict(self.issues),
             "coverage": dict(self.coverage),
@@ -545,18 +552,26 @@ def activity_findings(report: dict, reference_time: datetime | None) -> list[dic
             if sensor == "ICS43434"
             else 2 * snapshot["settings"]["measurement_interval_ms"] / 1000 + 300
         )
-        if (
-            probe["activity_total"] <= baseline
-            or probe["result"] != "activity"
-            or age >= limit
-        ):
+        reasons = []
+        if probe["result"] != "activity":
+            reasons.append(f"latest probe result={probe['result']}")
+        if probe["activity_total"] <= baseline:
+            counts = report.get("snapshot_counts", {}).get(sensor, {})
+            if counts.get("received") == 1:
+                reasons.append(f"only baseline snapshot received (activity={baseline})")
+            else:
+                reasons.append(
+                    "no activity increase after baseline "
+                    f"(baseline={baseline}, latest={probe['activity_total']})"
+                )
+        if age >= limit and probe["last_activity_ms"] is not None:
+            reasons.append(f"stale activity (age={age:g}s, limit={limit:g}s)")
+        if reasons:
             findings.append(
                 finding(
                     "fail",
                     "SENSOR_ACTIVITY_UNCONFIRMED",
-                    f"{pair}: no fresh activity after baseline, failed latest "
-                    "acquisition or stale evidence; "
-                    f"result={probe['result']}, age={age:g}s",
+                    f"{pair}: " + ", ".join(reasons),
                 )
             )
         else:

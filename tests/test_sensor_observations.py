@@ -157,6 +157,20 @@ def test_64_bit_clock_and_snapshot_loss_are_observable():
     assert tracker.unobserved_updates == 1
 
 
+def test_snapshot_counts_exclude_duplicates_and_bound_gaps_to_one_boot():
+    tracker = SensorObservationTracker()
+    feed(tracker, snapshot_seq=7)
+    feed(tracker, snapshot_seq=7)
+    tracker.feed('{"_observations":', NOW)
+    feed(tracker, snapshot_seq=10, time=2000)
+    feed(tracker, boot="c-d", snapshot_seq=15)
+    assert tracker.as_dict()["snapshot_counts"] == {
+        "BME280": {"first_seq": 7, "received": 3, "missed": 2}
+    }
+    assert tracker.missed_snapshots == 2
+    assert tracker.issues == {"invalid_json": 1, "reboot": 1}
+
+
 def test_physical_sources_do_not_merge():
     tracker = SensorObservationTracker()
     feed(tracker)
@@ -168,6 +182,7 @@ def test_physical_sources_do_not_merge():
     _, samples = tracker.feed(json.dumps(data), NOW)
     assert samples[0].sensor == "SCD4x"
     assert len(tracker.latest) == 6
+    assert set(tracker.as_dict()["snapshot_counts"]) == {"BME280", "SCD4x"}
 
 
 def test_freshness_uses_host_tail_since_last_snapshot():

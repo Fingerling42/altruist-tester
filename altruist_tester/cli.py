@@ -567,6 +567,7 @@ def _collect_device_result(
             summary_path = None
 
     device = device_artifacts.device
+    observations = summary.get("sensor_observations")
     rules = summary.get("rules")
     failed_checks = []
     if isinstance(rules, dict):
@@ -605,6 +606,11 @@ def _collect_device_result(
         "upload_health": summary.get("upload_health"),
         "subsystem_health": summary.get("subsystem_health"),
         "sensor_presence": summary.get("sensor_presence"),
+        "snapshot_counts": (
+            observations.get("snapshot_counts")
+            if isinstance(observations, dict)
+            else None
+        ),
         **({"summary_error": summary_error} if summary_error else {}),
     }
 
@@ -647,6 +653,7 @@ def _batch_device_entry(device_result: dict[str, object]) -> dict[str, object]:
         "findings_count": device_result.get("findings_count"),
         "finding_messages": device_result.get("finding_messages"),
         "failed_checks": device_result.get("failed_checks"),
+        "snapshot_counts": device_result.get("snapshot_counts"),
         "failure_kind": device_result.get("failure_kind"),
         "summary_error": device_result.get("summary_error"),
         "worker_returncode": device_result.get("worker_returncode"),
