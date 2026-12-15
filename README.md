@@ -864,6 +864,10 @@ subsystem errors, overflow/contract errors, crashes and runtime/identity failure
 keep their failure behavior. The sensor first-wait windows replace the common
 startup deadline for sensor data; HEALTH/BUILD/BOOT startup checks remain.
 
+Device and batch reports show [SD UART diagnostics](docs/sensor-log-patterns.md#sd-uart-diagnostics)
+when present. They distinguish mount attempts, reported CSV writes and
+low-level command warnings. A later write does not clear an SD failure.
+
 Cadence and flatline retain measurement time and provenance.
 `summary.sensor_observations.acceptance` and the UART report section retain
 capture baselines, distinct measurement counts, maximum gaps, failure counters,

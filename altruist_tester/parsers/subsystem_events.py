@@ -38,6 +38,39 @@ class SubsystemEvent:
         }
 
 
+def parse_sd_diagnostic(line: str) -> dict[str, str | int] | None:
+    """Extract SD logger operations without copying CSV paths or values."""
+
+    if "[sd_diskio.cpp:" in line:
+        if match := re.fullmatch(
+            r"\[[0-9]+\]\[W\]\[sd_diskio\.cpp:[0-9]+\] sdCommand\(\): "
+            r"(crc error|token error \[[0-9]+\] 0x[0-9a-fA-F]{1,2})",
+            line,
+        ):
+            return {"action": "command_error", "reason": match[1].split()[0]}
+        return None
+    if "[SDCardLogger]" not in line:
+        return None
+    if match := re.fullmatch(
+        r"\[DEBUG\] \[SDCardLogger\] Logged to: : "
+        r"/sensors_data/([A-Za-z0-9_-]{1,64})/[0-9]{4}-[0-9]{2}-[0-9]{2}\.csv",
+        line,
+    ):
+        return {"action": "csv_write", "sensor": match[1]}
+    if match := re.fullmatch(
+        r"\[[0-9]+\] \[INFO\] \[SDCardLogger\] Mounted at Hz : ([1-9][0-9]{0,8})",
+        line,
+    ):
+        return {"action": "mount", "frequency_hz": int(match[1])}
+    if match := re.fullmatch(
+        r"\[[0-9]+\] \[INFO\] \[SDCardLogger\] Remount: : "
+        r"(card_type_none|fs_inaccessible|root_open_failed)",
+        line,
+    ):
+        return {"action": "remount", "reason": match[1]}
+    return None
+
+
 def parse_subsystem_event(line: str) -> SubsystemEvent | None:
     """Parse one current firmware ``[SUBSYSTEM]`` line."""
 

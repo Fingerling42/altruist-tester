@@ -920,6 +920,8 @@ def test_epd_and_runtime_alerts_flow_through_capture_summary_and_report(
     ]
     alerts = [event for event in events if event["type"] == "keyword_alert"]
     assert (run_dir / "serial.log").read_bytes() == b"".join(lines)
+    assert summary["sd_diagnostics"] == {}
+    assert "SD UART" not in report
     assert summary["keyword_alerts_count"] == len(alerts)
     assert result.exit_code == (1 if failure else 0), plain_output(result)
     if failure:
@@ -936,6 +938,86 @@ def test_epd_and_runtime_alerts_flow_through_capture_summary_and_report(
         assert summary["rules"]["failed_checks"] == []
         assert summary["verdict"] == "WARN"  # No startup BUILD in this capture.
         assert "- verdict: WARN" in report
+
+
+@pytest.mark.parametrize("later_write", [False, True])
+def test_sd_diagnostics_preserve_failure_after_remount(
+    monkeypatch, tmp_path, later_write
+):
+    from altruist_tester.serial_logger import capture_raw_serial
+    from tests.test_serial_logger import FakeClock, FakeSerial
+
+    port = tmp_path / "ttyACM0"
+    port.touch()
+    clock = FakeClock()
+    write = (
+        b"[DEBUG] [SDCardLogger] Logged to: : /sensors_data/SCD4x/2026-12-15.csv\r\n"
+    )
+    lines = [
+        write,
+        b"[SUBSYSTEM] error subsystem=sd reason=mkdir_failed\n",
+        write,
+        b"[123] [INFO] [SDCardLogger] Remount: : fs_inaccessible\n",
+        b"[SUBSYSTEM] error subsystem=sd reason=mount_failed\n",
+        b"[234] [INFO] [SDCardLogger] Mounted at Hz : 10000000\n",
+        b"[DEBUG] [SDCardLogger] Data: : 12,34\n",
+        b"[SD][DEV] csv writes (+) : 1\n",
+        b"[898768][W][sd_diskio.cpp:181] sdCommand(): crc error\n",
+        b"[898868][W][sd_diskio.cpp:187] sdCommand(): token error [13] 0x31\n",
+        b"noise " + write,
+        write.rstrip() + b" trailing\n",
+    ]
+    if later_write:
+        lines.append(write)
+
+    def capture(_serial, artifacts, duration_seconds, **kwargs):
+        return capture_raw_serial(
+            FakeSerial(lines, clock), artifacts, duration_seconds, clock=clock
+        )
+
+    patch_cli_capture(monkeypatch, SerialLogStats(lines_read=0, bytes_read=0))
+    monkeypatch.setattr("altruist_tester.cli.capture_raw_serial", capture)
+    output = tmp_path / "runs"
+    result = CliRunner().invoke(
+        app,
+        ["run", "--port", str(port), "--duration", "5s", "--output-dir", str(output)],
+    )
+    assert result.exit_code == 1, plain_output(result)
+    run = next(output.iterdir())
+    summary = json.loads((run / "summary.json").read_text())
+    assert summary["subsystem_health"]["failure_count"] == 2
+    assert summary["sd_diagnostics"] == {
+        "mounts": 1,
+        "remount_attempts": 1,
+        "csv_writes": 3 if later_write else 2,
+        "errors": 2,
+        "last_error_reason": "mount_failed",
+        "last_error_line": 5,
+        "command_errors": 2,
+        "first_command_error_line": 9,
+        "last_csv_line": 13 if later_write else 3,
+        "csv_after_last_error": later_write,
+    }
+    events = [
+        json.loads(line) for line in (run / "events.jsonl").read_text().splitlines()
+    ]
+    sd = [e for e in events if e["type"] == "sd_diagnostic"]
+    assert [e["line_number"] for e in sd] == (
+        [1, 3, 4, 6, 9, 10, 13] if later_write else [1, 3, 4, 6, 9, 10]
+    )
+    assert sd[0]["sensor"] == "SCD4x" and "/sensors_data" not in json.dumps(sd)
+    assert sd[2]["reason"] == "fs_inaccessible"
+    assert sd[3]["frequency_hz"] == 10000000
+    assert [e["line_number"] for e in events if e["type"] == "subsystem_event"] == [
+        2,
+        5,
+    ]
+    report = (run / "report.txt").read_text()
+    assert [sd[4]["reason"], sd[5]["reason"]] == ["crc", "token"]
+    assert "SD command warnings (CRC/token): 2, first at line 9" in report
+    assert "Last SD subsystem error: mount_failed (line 5)" in report
+    observed = "observed" if later_write else "not observed"
+    assert f"CSV write after error: {observed}" in report
 
 
 def test_run_rejects_foreign_metrics_as_physical_bme680(monkeypatch, tmp_path):

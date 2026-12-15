@@ -513,6 +513,16 @@ confirm a physical module; missing pairs fail and are listed in summary/report.
 Use `expect.metrics` alone for checks that intentionally accept any source.
 See [presence semantics](sensor-log-patterns.md#physical-sensor-presence).
 
+## Investigate an SD failure on Insight
+
+Check the SD UART section in `batch_report.txt` or the device's `report.txt`.
+Start at the first CRC/token warning or last SD subsystem error in `serial.log`.
+Use `sd_diagnostic` and `subsystem_event` in `events.jsonl` to trace subsequent
+mount attempts and CSV writes by line number. A later CSV message leaves the
+original failure in place. If no write appears, check the capture duration
+and UART gaps before concluding that logging stopped. Late attachment can
+miss a successful mount. Keep the entire run for investigation.
+
 ## Check measurement freshness and deduplication
 
 Compare the per-sensor UART snapshot counts in `batch_report.txt` with the

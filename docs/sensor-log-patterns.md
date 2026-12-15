@@ -439,6 +439,31 @@ The profile rejects global `[cadence]` settings; effective intervals are explici
 per sensor. Delivery checks remain independent of local sensor measurements.
 
 
+### SD UART diagnostics
+
+In debug captures, `events.jsonl` records `sd_diagnostic` with a one-based
+`line_number` in `serial.log`. The parser matches complete firmware lines.
+
+| UART source | Action | Detail |
+| --- | --- | --- |
+| INFO `[SDCardLogger] Mounted at Hz` | `mount` | `frequency_hz` |
+| INFO `[SDCardLogger] Remount:` | `remount` | `reason` for the attempt |
+| DEBUG `[SDCardLogger] Logged to:` under `/sensors_data/<sensor>/YYYY-MM-DD.csv` | `csv_write` | `sensor` |
+| `[W][sd_diskio.cpp:…] sdCommand()` CRC or token warning | `command_error` | `reason` of `crc` or `token` |
+
+`[SUBSYSTEM] error subsystem=sd` remains a single `subsystem_event` with
+its own line number and existing severity. Only these events count toward
+`sd_diagnostics.errors`. Several command warnings can precede one failure.
+CSV contents and periodic write counters provide no sensor samples or extra
+write events. The logger prints the write message before closing the file,
+so it cannot prove durable storage.
+
+`summary.json` and `batch_summary.json` (per device) include `sd_diagnostics`.
+An empty object means no matching evidence. After an SD subsystem error,
+`csv_after_last_error` indicates whether a CSV write was reported later in
+the same capture, in UART order. A mount alone does not qualify. These
+diagnostics cannot establish continuous availability or change a verdict.
+
 ### Acquisition probes and limited activity profiles
 
 The optional known `_observations.probes` object declares acquisition-only

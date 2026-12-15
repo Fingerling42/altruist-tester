@@ -60,6 +60,28 @@ def _format_finding_line(finding: dict[str, Any]) -> str:
     return f"- [{severity}] {code}: {message}"
 
 
+def _sd_lines(sd: object) -> Iterator[str]:
+    if not isinstance(sd, dict) or not sd:
+        return
+    yield (
+        f"SD UART: mounts={sd.get('mounts')}, "
+        f"remount attempts={sd.get('remount_attempts')}, "
+        f"CSV writes={sd.get('csv_writes')}, subsystem errors={sd.get('errors')}"
+    )
+    if sd.get("first_command_error_line"):
+        yield (
+            f"SD command warnings (CRC/token): {sd.get('command_errors')}, "
+            f"first at line {sd['first_command_error_line']}"
+        )
+    if sd.get("last_error_line"):
+        after = "observed" if sd.get("csv_after_last_error") else "not observed"
+        yield (
+            f"Last SD subsystem error: {sd.get('last_error_reason')} "
+            f"(line {sd['last_error_line']}), "
+            f"CSV write after error: {after}"
+        )
+
+
 def _snapshot_lines(counts: object) -> Iterator[str]:
     if not isinstance(counts, dict):
         return
@@ -313,6 +335,7 @@ def _append_final_report_details(lines: list[str], details: dict[str, Any]) -> N
                 f"{subsystem_health.get('warning_count')} warnings)",
             ]
         )
+    lines.extend(f"- {line}" for line in _sd_lines(details.get("sd_diagnostics")))
     if isinstance(payload_observations, dict):
         by_channel = payload_observations.get("payload_observations_by_channel")
         channels = (
@@ -729,6 +752,7 @@ def _append_batch_report_device_details(
             device_id = conflict.get("device_id") or "unknown"
             lines.append(f"    - {source}: {device_id}")
     lines.extend(f"  {line}" for line in _snapshot_lines(device.get("snapshot_counts")))
+    lines.extend(f"  {line}" for line in _sd_lines(device.get("sd_diagnostics")))
     failed_checks = device.get("failed_checks")
     if isinstance(failed_checks, list) and failed_checks:
         checks = ", ".join(str(check) for check in failed_checks)

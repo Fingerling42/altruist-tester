@@ -926,6 +926,15 @@ def test_batch_report_lists_all_device_findings(monkeypatch, tmp_path):
                 "verdict": "FAIL",
                 "device_identity": {},
                 "findings": findings,
+                "sd_diagnostics": {
+                    "mounts": 0,
+                    "remount_attempts": 0,
+                    "csv_writes": 2,
+                    "errors": 0,
+                    "last_csv_line": 12,
+                    "last_error_line": None,
+                    "last_error_reason": None,
+                },
                 "sensor_observations": {
                     "snapshot_counts": {
                         "SDS": {"first_seq": 2, "received": 15, "missed": 1}
@@ -946,6 +955,12 @@ def test_batch_report_lists_all_device_findings(monkeypatch, tmp_path):
         f"CHECK_{index}: Finding {index}" for index in range(1, 6)
     ]
     report = (batch_dir / "batch_report.txt").read_text()
+    assert summary["devices"][0]["sd_diagnostics"]["last_csv_line"] == 12
+    assert (
+        "SD UART: mounts=0, remount attempts=0, CSV writes=2, subsystem errors=0"
+        in report
+    )
+    assert "Last SD subsystem error" not in report
     assert summary["devices"][0]["snapshot_counts"]["SDS"]["missed"] == 1
     assert "SDS UART snapshots: 15 received, 1 missed, first seq 2" in report
     for index in range(1, 6):

@@ -605,6 +605,7 @@ def _collect_device_result(
         "failed_checks": failed_checks,
         "upload_health": summary.get("upload_health"),
         "subsystem_health": summary.get("subsystem_health"),
+        "sd_diagnostics": summary.get("sd_diagnostics"),
         "sensor_presence": summary.get("sensor_presence"),
         "snapshot_counts": (
             observations.get("snapshot_counts")
@@ -654,6 +655,7 @@ def _batch_device_entry(device_result: dict[str, object]) -> dict[str, object]:
         "finding_messages": device_result.get("finding_messages"),
         "failed_checks": device_result.get("failed_checks"),
         "snapshot_counts": device_result.get("snapshot_counts"),
+        "sd_diagnostics": device_result.get("sd_diagnostics"),
         "failure_kind": device_result.get("failure_kind"),
         "summary_error": device_result.get("summary_error"),
         "worker_returncode": device_result.get("worker_returncode"),
@@ -2130,6 +2132,7 @@ def run(
         "firmware_build": stats.build_events.as_dict(),
         "build_event_records": list(stats.build_event_records),
         "subsystem_events": stats.subsystem_events.as_dict(),
+        "sd_diagnostics": stats.sd_diagnostics,
         "subsystem_event_records": list(stats.subsystem_event_records),
         "payload_observations": stats.payload_observations.as_dict(),
         "payload_observation_records": list(stats.payload_observation_records),
