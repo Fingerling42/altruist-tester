@@ -106,6 +106,20 @@ def _measurement_lines(coverage: dict | None) -> Iterator[str]:
     if coverage.get("interrupted"):
         yield "Measurement coverage unavailable across device reboots."
         return
+    for channel, row in coverage.get("recovery", {}).items():
+        reasons = ", ".join(row["reasons"]) or "unknown"
+        streak = row["timely_streak"]
+        recovered = row["recovered_ms"]
+        yield (
+            f"{channel}: {row['failed']} failed cycle(s) ({reasons}, "
+            f"{row['missing_reasons']} unseen), last at {row['last_failed_ms']} ms, "
+            + (
+                f"recovery at {recovered} ms"
+                if recovered is not None
+                else "recovery unconfirmed"
+            )
+            + (f", {streak} consecutive timely readings" if streak is not None else "")
+        )
     groups = {}
     for name, row in coverage.get("slow", {}).items():
         sensor, metric = name.split(".", 1)

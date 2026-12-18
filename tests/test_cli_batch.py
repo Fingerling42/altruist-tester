@@ -942,6 +942,16 @@ def test_batch_report_lists_all_device_findings(monkeypatch, tmp_path):
                 },
                 "measurement_coverage": {
                     "slow": {"SDS.P1": {"fresh": 17, "nominal": 18, "percent": 94.4}},
+                    "recovery": {
+                        "SDS.main": {
+                            "failed": 1,
+                            "reasons": ["timeout"],
+                            "last_failed_ms": 923456,
+                            "missing_reasons": 0,
+                            "recovered_ms": 1223456,
+                            "timely_streak": 3,
+                        }
+                    },
                     "microphone": {
                         "blocks": 750,
                         "windows": 1,
@@ -973,6 +983,8 @@ def test_batch_report_lists_all_device_findings(monkeypatch, tmp_path):
     assert summary["devices"][0]["snapshot_counts"]["SDS"]["missed"] == 1
     assert "SDS UART snapshots: 15 received, 1 missed, first seq 2" in report
     assert "17/18 (94.4%) fresh per metric" in report
+    assert "SDS.main: 1 failed cycle(s) (timeout, 0 unseen)" in report
+    assert "recovery at 1223456 ms, 3 consecutive timely readings" in report
     assert "750 good blocks, 0 failed, 1 full windows, min rate 2.50 Hz" in report
     assert summary["devices"][0]["measurement_coverage"]["microphone"]["blocks"] == 750
     for index in range(1, 6):

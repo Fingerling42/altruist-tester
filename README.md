@@ -147,6 +147,12 @@ and failed blocks after baseline, complete 300 s windows and their lowest
 rate. A partial window has no confirmed rate. See `gas_probe` in the batch
 entry for the separate physical check on Insight.
 
+After failed cycles during capture, inspect `measurement_coverage.recovery`
+by channel. The report lists device times in milliseconds, distinct failure
+reasons, failures missing from the journal and the latest run of timely slow
+readings. Three readings in a row are evidence for review only. They do not
+clear a warning or a failed error budget.
+
 Use `batch-generate --mode production` to write the stage into a new TOML,
 or set `mode = "production"` under `[batch]`. Each slot requires a model,
 profile and expected MAC. Without a duration the mode supplies its default.

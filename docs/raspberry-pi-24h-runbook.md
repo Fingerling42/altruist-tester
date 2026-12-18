@@ -618,6 +618,16 @@ capture budget; active old failures still fail. Uncertain attribution and
 missing bounded-history timestamps require coverage WARN unless a budget
 breach is already proven. BME680 gas and environmental budgets are separate.
 
+Use `measurement_coverage.recovery` to match each affected channel to its
+failure journal in the same boot. Times are milliseconds since device start.
+Check the reason, missing records and the recovery time after the last failure.
+For slow sensors, `timely_streak` counts consecutive observed successes.
+All channel metrics must advance together. Repeated values with unchanged
+identities add nothing. A jump over unseen successes, an error, a delay or
+snapshot age of at least T + 60 seconds breaks the streak. Check the final
+age separately in the cadence report. Even three timely readings cannot
+clear a finding. For audio use the complete active windows below.
+
 For an Insight activity profile, inspect the BME680 gas line and
 `sensor_observations.gas_probe`. Check the heater and gas validity flags
 after a failed conversion. If attempts are unseen or stale, check USB and

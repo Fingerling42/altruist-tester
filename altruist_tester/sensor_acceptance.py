@@ -130,6 +130,8 @@ class SensorAcceptanceLedger:
                     if r["seq"] >= previous["failures"]["next_seq"]
                     and name in r["channels"]
                 ]
+                if ledger["capture_failed"]:
+                    self._recovery(ledger, name, snapshot, previous, delta, records)
                 times = ledger["recent_failure_ms"]
                 for record in records:
                     at = record["at_ms"]
@@ -169,13 +171,13 @@ class SensorAcceptanceLedger:
                     f"{prefix}: at least two failed cycles within rolling 24h; "
                     "failure retained",
                 )
-            elif ledger["capture_failed"]:
+            elif ledger["capture_failed"] and channel["state"] == "ok":
                 self.note(
                     (key, name, "cycles"),
                     "warn",
                     "SENSOR_READ_RECOVERED",
                     f"{prefix}: {ledger['capture_failed']} capture failed cycle(s); "
-                    "recovery required",
+                    "subsequent success observed",
                 )
             # Init failures do not invent measurement cycles, but their observed
             # recovery still cannot erase the diagnostic history.
@@ -233,6 +235,59 @@ class SensorAcceptanceLedger:
         state["snapshot_ms"] = now
         state["received_ts"] = received.isoformat()
         state["elapsed_seconds"] = since_start
+
+    @staticmethod
+    def _recovery(ledger, name, snapshot, previous, delta, records):
+        sensor = snapshot["sensor"]
+        channel = snapshot["channels"][name]
+        prior = previous["channels"][name]
+        if delta:
+            prior_evidence = ledger.get("recovery", {})
+            ledger["recovery"] = {
+                "failed": ledger["capture_failed"],
+                "last_failed_ms": channel["last_failed_ms"],
+                "reasons": sorted(
+                    set(prior_evidence.get("reasons", []))
+                    | {r["reason"] for r in records}
+                ),
+                "missing_reasons": prior_evidence.get("missing_reasons", 0)
+                + delta
+                - len(records),
+                "timely_streak": None if sensor == "ICS43434" else 0,
+            }
+        evidence = ledger["recovery"]
+        recovery = channel["last_recovered_ms"]
+        evidence["recovered_ms"] = (
+            recovery
+            if recovery is not None and recovery > channel["last_failed_ms"]
+            else None
+        )
+        if sensor == "ICS43434":
+            return
+        if channel["state"] != "ok":
+            evidence["timely_streak"] = 0
+            return
+        successes = channel["ok_total"] - prior["ok_total"]
+        if not successes:
+            return
+        measured = channel["last_ok_ms"]
+        start = max(prior["last_ok_ms"] or 0, channel["last_failed_ms"])
+        limit = snapshot["settings"]["measurement_interval_ms"] + 60000
+        # A counter jump alone cannot prove the timing of intermediate readings.
+        old = {m["metric"]: m["seq"] for m in previous["metrics"]}
+        timely = (
+            successes == 1
+            and 0 < measured - start < limit
+            and snapshot["time_ms"] - measured < limit
+            and all(
+                m["state"] == "ok"
+                and m["measured_ms"] == measured
+                and old.get(m["metric"]) == m["seq"] - 1
+                for m in snapshot["metrics"]
+                if metric_channel(sensor, m["metric"]) == name
+            )
+        )
+        evidence["timely_streak"] = evidence["timely_streak"] + 1 if timely else 0
 
     def _noise(self, snapshot: dict, state: dict, key: tuple, first: bool) -> None:
         noise = snapshot["noise"]
@@ -374,6 +429,14 @@ def measurement_coverage(report: dict, duration_seconds: int) -> dict:
                 "percent": round(100 * count / expected, 1) if expected else None,
             }
     result = {"slow": slow}
+    recovery = {
+        f"{sensor}.{name}": channel["recovery"]
+        for sensor, state in states.items()
+        for name, channel in state["channels"].items()
+        if "recovery" in channel
+    }
+    if recovery:
+        result["recovery"] = recovery
     state = states.get("ICS43434")
     if state and "baseline_blocks" in state and "ICS43434.main" not in activity:
         mic = next(s for s in report["sensors"] if s["sensor"] == "ICS43434")

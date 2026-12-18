@@ -236,6 +236,58 @@ def test_start_attribution_uncertain_does_not_claim_zero_errors():
     feed(tracker, data, 20)
     assert ("SENSOR_ERROR_COVERAGE", "warn") in codes(tracker)
     assert not any(f["code"] == "SENSOR_ERROR_BUDGET" for f in results(tracker))
+    assert "recovery" not in measurement_coverage(tracker.as_dict(), 900)
+
+
+def recovered_reading(data, elapsed_ms=300000, step=1):
+    data = copy.deepcopy(data)
+    meta = data["_observations"]
+    meta["snapshot_seq"] += 1
+    meta["cycle_seq"] += step
+    meta["time_ms"] += elapsed_ms
+    channel = meta["channels"]["main"]
+    channel["cycles_total"] += step
+    channel["ok_total"] += step
+    channel["last_ok_ms"] = meta["time_ms"]
+    for metric in data["BME280"].values():
+        metric["observation"]["seq"] += step
+        metric["observation"]["measured_ms"] = meta["time_ms"]
+    return data
+
+
+@pytest.mark.parametrize(
+    "gap,step,streak", [(300000, 1, 3), (360000, 1, 0), (300000, 2, 0)]
+)
+def test_recovery_requires_consecutive_fresh_timely_channel_readings(gap, step, streak):
+    tracker = SensorObservationTracker(capture_started_at=START)
+    initial = slow()
+    feed(tracker, initial)
+    data = fail_cycle(initial, at=301000)
+    feed(tracker, data, 301)
+    feed(tracker, data, 301)
+    data = recovered_reading(data)
+    feed(tracker, data, 601)
+    data = recovered_reading(data, gap, step)
+    feed(tracker, data, 601 + gap / 1000)
+    assert measurement_coverage(tracker.as_dict(), 5400)["recovery"] == {
+        "BME280.main": {
+            "last_failed_ms": 301000,
+            "recovered_ms": 302000,
+            "reasons": ["read_failed"],
+            "failed": 1,
+            "missing_reasons": 0,
+            "timely_streak": streak,
+        }
+    }
+    assert ("SENSOR_READ_RECOVERED", "warn") in codes(tracker)
+    failed = fail_cycle(data, at=1201000, recover=False)
+    failed["_observations"]["failures"]["recent"][-1]["reason"] = "timeout"
+    feed(tracker, failed, 1200)
+    evidence = measurement_coverage(tracker.as_dict(), 5400)["recovery"]["BME280.main"]
+    assert evidence["reasons"] == ["read_failed", "timeout"]
+    assert evidence["timely_streak"] == 0 and evidence["recovered_ms"] is None
+    assert ("SENSOR_READ_UNRECOVERED", "fail") in codes(tracker)
+    assert ("SENSOR_ERROR_BUDGET", "fail") in codes(tracker)
 
 
 def test_gas_and_environment_budgets_independent_and_joint_failure_not_multiplied():
@@ -244,6 +296,9 @@ def test_gas_and_environment_budgets_independent_and_joint_failure_not_multiplie
     feed(tracker, data)
     data = fail_cycle(data, at=2000, channels=["gas"])
     feed(tracker, data, 2)
+    assert set(measurement_coverage(tracker.as_dict(), 900)["recovery"]) == {
+        "BME680.gas"
+    }
     data = fail_cycle(data, at=4000, channels=["environment"])
     feed(tracker, data, 4)
     assert ("SENSOR_ERROR_BUDGET", "fail") not in codes(tracker)
@@ -459,6 +514,12 @@ def test_evicted_failure_times_fail_when_delta_proves_breach():
         data = fail_cycle(data, at=3000 + i * 2000)
     feed(tracker, data, 36)
     assert tracker.coverage["failure_tail_eviction"] == 1
+    assert (
+        measurement_coverage(tracker.as_dict(), 900)["recovery"]["BME280.main"][
+            "missing_reasons"
+        ]
+        == 1
+    )
     assert ("SENSOR_ERROR_BUDGET", "fail") in codes(tracker)
     assert ("SENSOR_ERROR_COVERAGE", "warn") in codes(tracker)
 
