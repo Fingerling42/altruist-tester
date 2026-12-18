@@ -496,6 +496,23 @@ is the raw unsigned resistance. The heater-stable bit is 0x10 and gas-valid bit
 is 0x20. Flags are recorded even when the reading is only activity evidence;
 none of these probes advances gas/VOC/noise measurement identities.
 
+The summary field `sensor_observations.gas_probe` reports physical evidence
+for the current boot. Only the latest attempt of an increased attempt counter
+is classifiable. The first snapshot is a baseline, repeated snapshots add
+nothing, and skipped attempts increment `unseen`. Valid attempts require
+`activity`, positive resistance, zero driver error and both bits (mask 0x30).
+Other status bits are ignored. `invalid` counts reasons. Device times in ms
+identify the latest valid and invalid attempts. A missed attempt, invalid
+reading or interval of at least T+60 s resets the consecutive count.
+
+The diagnostic status is `invalid` for a failed latest attempt, `stale`
+when the last valid attempt is at least 2*T+300 s old including host tail,
+or `valid_after_error` when valid readings resumed. Otherwise unseen attempts,
+gaps between valid probes or age reaching T+60 s indicate `incomplete`.
+Fewer than three valid attempts give `insufficient`. The remaining case is
+`observed`. These are physical observations, independent of the technical
+activity verdict and of the calibrated measurement checks.
+
 A profile may explicitly set `observations.activity_only = ["BME680.gas"]`
 or `["ICS43434.main"]`, or both when both channels are expected. Unique entries
 and explicit effective settings for each selected sensor are required. Defaults

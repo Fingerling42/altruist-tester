@@ -920,5 +920,5 @@ def capture_raw_serial(
         sensor_series=sensor_series,
         upload_stats=upload_stats,
         serial_device_ids=tuple(serial_device_ids),
-        sensor_observations=observation_tracker.as_dict(),
+        sensor_observations=observation_tracker.as_dict(utc_now()),
     )

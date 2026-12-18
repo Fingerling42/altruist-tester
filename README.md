@@ -994,3 +994,10 @@ other sensors, HEALTH, runtime and upload checks retain their requirements.
 Probes do not create `samples.jsonl` measurements. Selected channels, baselines,
 latest acquisition details and limitations are saved in summary/report; raw UART
 remains the source of truth.
+
+For Insight, inspect `sensor_observations.gas_probe` in the summary and the
+BME680 gas line in the report. The physical check counts fresh attempts with
+positive resistance, a stable heater and a valid gas conversion after the
+baseline. A count of valid probes does not establish a VOC baseline. Check
+invalid reasons, unseen attempts and the consecutive valid count separately.
+An activity-only profile still holds the device for review.

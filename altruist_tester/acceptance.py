@@ -154,6 +154,14 @@ def assess_capture(
             "Visually check display refresh after BUSY timeout",
         )
     if observations.get("activity_only"):
+        gas = observations.get("gas_probe")
+        if gas and gas["status"] in {"invalid", "stale", "valid_after_error"}:
+            return decision(
+                mode,
+                "HOLD",
+                "GAS_PROBE_REVIEW",
+                "Inspect BME680 gas resistance, heater and validity flags",
+            )
         return decision(
             mode,
             "HOLD",

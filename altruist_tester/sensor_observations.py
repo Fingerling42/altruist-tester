@@ -16,7 +16,86 @@ from altruist_tester.sensor_acceptance import (
 from altruist_tester.sensor_contract import metric_channel, parse_contract
 
 MARKER = '"_observations"'
+GAS_VALID = 0x20
+HEATER_STABLE = 0x10
+GAS_FLAGS = GAS_VALID | HEATER_STABLE
 parse_sensor_observation = parse_contract
+
+
+@dataclass(slots=True)
+class GasProbeEvidence:
+    """Physical BME680 evidence from post-baseline attempts, never VOC samples."""
+
+    valid: int = 0
+    invalid: Counter = field(default_factory=Counter)
+    unseen: int = 0
+    last_valid_ms: int | None = None
+    last_invalid_ms: int | None = None
+    max_gap_ms: int = 0
+    consecutive_valid: int = 0
+
+    def observe(self, snapshot: dict, previous: dict) -> None:
+        probe = snapshot["probes"]["gas"]
+        prior = previous["probes"]["gas"]
+        attempts = probe["attempts_total"] - prior["attempts_total"]
+        if not attempts:
+            return
+        # A counter jump reveals no flags or resistance for intermediate attempts.
+        self.unseen += attempts - 1
+        at = probe["last_attempt_ms"]
+        if probe["result"] != "activity":
+            reason = probe["result"]
+        elif probe["gas_status"] & GAS_FLAGS != GAS_FLAGS:
+            reason = {
+                0: "both_flags_missing",
+                HEATER_STABLE: "gas_valid_missing",
+                GAS_VALID: "heater_unstable",
+            }[probe["gas_status"] & GAS_FLAGS]
+        else:
+            # The contract already requires a positive resistance for activity.
+            if self.last_valid_ms is not None:
+                gap = at - self.last_valid_ms
+                self.max_gap_ms = max(self.max_gap_ms, gap)
+                if gap >= snapshot["settings"]["measurement_interval_ms"] + 60000:
+                    self.consecutive_valid = 0
+            self.valid += 1
+            self.last_valid_ms = at
+            self.consecutive_valid = 1 if attempts > 1 else self.consecutive_valid + 1
+            return
+        self.invalid[reason] += 1
+        self.last_invalid_ms = at
+        self.consecutive_valid = 0
+
+    def report(self, snapshot: dict, tail_seconds: float) -> dict:
+        interval = snapshot["settings"]["measurement_interval_ms"] / 1000
+        age = (
+            (snapshot["time_ms"] - self.last_valid_ms) / 1000 + tail_seconds
+            if self.last_valid_ms is not None
+            else None
+        )
+        if self.invalid and not self.consecutive_valid:
+            status = "invalid"
+        elif age is not None and age >= 2 * interval + 300:
+            status = "stale"
+        elif self.invalid:
+            status = "valid_after_error"
+        elif self.unseen or max(self.max_gap_ms / 1000, age or 0) >= interval + 60:
+            status = "incomplete"
+        elif self.valid < 3:
+            status = "insufficient"
+        else:
+            status = "observed"
+        return {
+            "status": status,
+            "valid": self.valid,
+            "invalid": dict(self.invalid),
+            "unseen": self.unseen,
+            "last_valid_ms": self.last_valid_ms,
+            "last_invalid_ms": self.last_invalid_ms,
+            "age_seconds": age,
+            "max_gap_seconds": self.max_gap_ms / 1000,
+            "consecutive_valid": self.consecutive_valid,
+        }
 
 
 @dataclass(slots=True)
@@ -29,6 +108,7 @@ class SensorObservationTracker:
     profile_rules: dict = field(default_factory=dict)
     activity_only: tuple[str, ...] = ()
     _probe_baselines: dict[str, int] = field(default_factory=dict)
+    _gas: GasProbeEvidence = field(default_factory=GasProbeEvidence)
     profile_error: dict | None = None
     selected: bool = False
     snapshots: int = 0
@@ -76,6 +156,8 @@ class SensorObservationTracker:
             self._retired_boots.add(self._boot)
             self.latest.clear()
             self._snapshots.clear()
+            self._probe_baselines.clear()
+            self._gas = GasProbeEvidence()
         self._boot = boot
         self._origins.setdefault(
             boot, received - timedelta(milliseconds=snapshot["time_ms"])
@@ -197,6 +279,8 @@ class SensorObservationTracker:
             self._probe_baselines.setdefault(
                 f"{sensor}.{name}", probe["activity_total"]
             )
+            if name == "gas" and previous:
+                self._gas.observe(snapshot, previous)
         self.acceptance.activity_only = self.activity_only
         self.acceptance.feed(snapshot, previous, received)
         self._snapshots[sensor] = snapshot
@@ -244,8 +328,15 @@ class SensorObservationTracker:
                 )
         return snapshot, samples
 
-    def as_dict(self) -> dict:
+    def as_dict(self, reference_time: datetime | None = None) -> dict:
+        gas = self._snapshots.get("BME680")
+        probe = None
+        if gas and "gas" in gas.get("probes", {}):
+            state = self.acceptance.sensors[(gas["boot_id"], "BME680")]
+            received = state["received_ts"]
+            probe = self._gas.report(gas, elapsed(reference_time, received))
         return {
+            "gas_probe": probe,
             "acceptance": self.acceptance.as_dict(),
             "expected_settings": self.expected_settings,
             "profile_rules": self.profile_rules,
@@ -398,6 +489,8 @@ def validate_transition(previous: dict, current: dict) -> None:
             for k in ("attempts_total", "transfers_total", "activity_total")
         ]
         require(0 <= deltas[2] <= deltas[1] <= deltas[0], "probe_counter_regression")
+        if deltas[0] and probe["result"] == "activity":
+            require(deltas[2] > 0, "probe_activity_not_advanced")
         if deltas[0] == 0:
             require(probe == prior, "probe_changed_without_attempt")
         for stem, delta in zip(

@@ -144,6 +144,22 @@ def test_display_timeout_needs_visual_check_even_on_activity_profile():
     assert "display" in result["action"]
 
 
+@pytest.mark.parametrize(
+    "status", ["observed", "valid_after_error", "invalid", "stale"]
+)
+def test_gas_physical_evidence_does_not_authorize_voc(status):
+    details = capture()
+    details["sensor_observations"]["activity_only"] = ["BME680.gas"]
+    details["sensor_observations"]["gas_probe"] = {"status": status}
+    details["sensor_observations"]["sensors"][0]["model"] = "insight"
+    details["firmware_build"]["last_build_event"]["model"] = "insight"
+    result = assess_capture("production", "insight", MAC, details)
+    assert result["decision"] == "HOLD"
+    assert result["reason"] == (
+        "SENSOR_ACTIVITY_ONLY" if status == "observed" else "GAS_PROBE_REVIEW"
+    )
+
+
 def test_sd_command_warning_needs_review_even_after_csv_write():
     details = capture()
     details["sd_diagnostics"] = {"command_errors": 1, "csv_writes": 1}

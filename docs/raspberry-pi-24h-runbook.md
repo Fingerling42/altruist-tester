@@ -617,6 +617,13 @@ capture budget; active old failures still fail. Uncertain attribution and
 missing bounded-history timestamps require coverage WARN unless a budget
 breach is already proven. BME680 gas and environmental budgets are separate.
 
+For an Insight activity profile, inspect the BME680 gas line and
+`sensor_observations.gas_probe`. Check the heater and gas validity flags
+after a failed conversion. If attempts are unseen or stale, check USB and
+capture another full window. Compare the invalid reasons with the sequence
+of fresh valid readings after the failure. Keep the device on hold even
+when this physical evidence is good. The probe does not test VOC readiness.
+
 For microphone frequency, require complete 300-second active-time windows
 starting after its accepted baseline. <2 Hz warns; <1 Hz fails. Partial,
 historical or missing windows cannot establish a frequency PASS. Audio gaps

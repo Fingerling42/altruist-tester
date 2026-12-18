@@ -70,6 +70,8 @@ max_consecutive_failures = 3
 # These examples assume send=30000 ms, SDS=300000 ms and enabled gas on Insight.
 # BUILD is saved separately; an unknown BUILD is never mapped to a local checkout.
 [observations]
+# See sensor_observations.gas_probe for heater and conversion checks.
+# These probes do not count as VOC measurements or authorize shipment.
 activity_only = ["BME680.gas"]
 firmware_source = "Altruist debug UART v2"
 settings_rule = "BME/SCD max(300000,send); SDS max(30000,SDS); noise fetch=100"

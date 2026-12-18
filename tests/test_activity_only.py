@@ -213,6 +213,113 @@ def test_gas_flags_are_evidence_and_never_fresh_voc_measurements(status):
     )
 
 
+def gas_snapshot(seq, flags=0xB0, *, at=None, attempts=None):
+    count = seq if attempts is None else attempts
+    data = limited(
+        "BME680",
+        at=at or seq * 300000,
+        seq=seq,
+        attempts=count,
+        activity=count,
+        result="activity",
+    )
+    data["_observations"]["probes"]["gas"]["gas_status"] = flags
+    return data
+
+
+@pytest.mark.parametrize(
+    "flags,reason",
+    [(0, "both_flags_missing"), (0x10, "gas_valid_missing"), (0x20, "heater_unstable")],
+)
+def test_gas_probe_flags_and_recovery_do_not_approve_voc(flags, reason):
+    t = SensorObservationTracker(activity_only=("BME680.gas",))
+    feed(t, gas_snapshot(1))
+    feed(t, gas_snapshot(2, flags))
+    assert t.as_dict()["gas_probe"]["status"] == "invalid"
+    for seq in range(3, 6):
+        samples = feed(t, gas_snapshot(seq))
+        assert {s.metric for s in samples} == {"temperature", "humidity", "pressure"}
+    gas = t.as_dict()["gas_probe"]
+    assert gas["status"] == "valid_after_error"
+    assert gas["invalid"] == {reason: 1}
+    assert gas["consecutive_valid"] == gas["valid"] == 3
+    assert gas["last_invalid_ms"] == 600000
+    assert gas["max_gap_seconds"] == 300
+    assert any(f["code"] == "SENSOR_ACTIVITY_ONLY" for f in findings(t))
+
+
+def test_gas_readings_require_post_baseline_attempts_and_include_host_tail():
+    t = SensorObservationTracker(activity_only=("BME680.gas",))
+    feed(t, gas_snapshot(1, flags=0))
+    for seq in (2, 3):
+        feed(t, gas_snapshot(seq))
+        feed(t, gas_snapshot(seq))
+    assert t.as_dict()["gas_probe"]["status"] == "insufficient"
+    feed(t, gas_snapshot(4, flags=0x30))
+    gas = t.as_dict()["gas_probe"]
+    assert gas["valid"] == 3 and not gas["invalid"]
+    assert gas["status"] == "observed"
+    late = t.as_dict(START + timedelta(seconds=1560))["gas_probe"]
+    assert late["age_seconds"] == 360 and late["status"] == "incomplete"
+    assert t.as_dict(START + timedelta(seconds=2100))["gas_probe"]["status"] == "stale"
+
+
+def test_gas_missed_attempts_and_gaps_are_not_assumed_valid():
+    t = SensorObservationTracker(activity_only=("BME680.gas",))
+    for seq in range(1, 5):
+        feed(t, gas_snapshot(seq))
+    feed(t, gas_snapshot(5, attempts=8, at=2400000))
+    gas = t.as_dict()["gas_probe"]
+    assert gas["valid"] == 4 and gas["unseen"] == 3
+    assert gas["max_gap_seconds"] == 1200
+    assert gas["status"] == "incomplete" and gas["consecutive_valid"] == 1
+
+
+def test_zero_resistance_cannot_prove_gas_activity():
+    t = SensorObservationTracker(activity_only=("BME680.gas",))
+    feed(t, limited("BME680"))
+    data = gas_snapshot(2)
+    probe = data["_observations"]["probes"]["gas"]
+    probe["gas_resistance"] = 0
+    with pytest.raises(ValueError, match="invalid_probe_activity"):
+        parse_contract(json.dumps(data))
+    probe.update(result="no_activity", activity_total=0, last_activity_ms=None)
+    feed(t, data)
+    assert t.as_dict()["gas_probe"]["invalid"] == {"no_activity": 1}
+
+
+def test_gas_evidence_is_not_stitched_across_boots():
+    t = SensorObservationTracker(activity_only=("BME680.gas",))
+    for seq in range(1, 5):
+        feed(t, gas_snapshot(seq))
+    data = gas_snapshot(1)
+    data["_observations"]["boot_id"] = "c-d"
+    t.feed(json.dumps(data), START + timedelta(seconds=1500))
+    assert t.issues["reboot"] == 1
+    assert t.as_dict()["gas_probe"]["valid"] == 0
+    assert t.as_dict()["probe_baselines"] == {"BME680.gas": 1}
+
+
+def test_gas_evidence_rendered_in_report(tmp_path):
+    from pathlib import Path
+
+    from altruist_tester.artifacts import create_run_artifacts
+
+    run = create_run_artifacts(
+        tmp_path,
+        port=Path("gas"),
+        baud=115200,
+        duration_input="20m",
+        duration_seconds=1200,
+        started_at=START,
+    )
+    t = SensorObservationTracker(activity_only=("BME680.gas",))
+    for seq in range(1, 5):
+        feed(t, gas_snapshot(seq))
+    run.write_report("completed", details={"sensor_observations": t.as_dict()})
+    assert "BME680 gas after baseline: observed (3 valid" in run.report_txt.read_text()
+
+
 @pytest.mark.parametrize(
     "key,value",
     [

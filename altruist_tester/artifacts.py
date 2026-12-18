@@ -268,6 +268,19 @@ def _append_final_report_details(lines: list[str], details: dict[str, Any]) -> N
     subsystem_health = details.get("subsystem_health")
     observations = details.get("sensor_observations")
     if isinstance(observations, dict):
+        if gas := observations.get("gas_probe"):
+            lines.extend(
+                [
+                    "",
+                    f"BME680 gas after baseline: {gas['status']} "
+                    f"({gas['valid']} valid, {sum(gas['invalid'].values())} invalid, "
+                    f"{gas['unseen']} unseen, "
+                    f"{gas['consecutive_valid']} valid in a row)",
+                    f"- Invalid attempts: {gas['invalid'] or 'none'}",
+                    f"- Longest observed gap: {gas['max_gap_seconds']:g}s. "
+                    "Physical probes only. VOC accuracy and readiness unverified.",
+                ]
+            )
         lines.extend(
             [
                 "",
@@ -291,6 +304,7 @@ def _append_final_report_details(lines: list[str], details: dict[str, Any]) -> N
                             "expected_settings",
                             "activity_only",
                             "probe_baselines",
+                            "gas_probe",
                             "profile_rules",
                             "profile_error",
                             "sensors",
