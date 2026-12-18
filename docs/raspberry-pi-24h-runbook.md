@@ -136,6 +136,7 @@ listed.
 1. Close serial consoles, including Web Serial tabs. Confirm each MAC with
    `altruist-tester ports`. Assign the model from the label and select the
    matching debug UART v2 profile. Check expected settings and prepare Wi-Fi.
+   For paired Urban dBA measurements select `urban.example.toml`.
    For firmware exposing only microphone or gas activity probes, substitute
    `urban-activity.example.toml` or `insight-activity.example.toml` as applicable.
    Keep the measurement limitation open for final review.
@@ -632,6 +633,14 @@ or HEALTH is still arriving. Only confirmed SDS time up to the profile's
 warmup+collection budget (20 seconds per cycle) is excluded. Overruns and
 network/worker work remain active delays. A still-active SDS flag cannot
 extend the allowance indefinitely.
+
+Compare `measurement_coverage` in the run and batch reports. A single
+ICS43434 snapshot represents many blocks, including the latest running
+average and maximum. Look for missed UART snapshots separately. Check
+the minimum full-window rate, block failures and gaps together. The slow
+metric percentage is informational. A missing required sensor can have
+zero readings even when its peers have full coverage. If a device rebooted,
+review its boot history instead of combining the two periods.
 
 Choose a capture duration sufficient for the required evidence rather than
 extending it automatically. At T=300 seconds, roughly 20 minutes is a useful

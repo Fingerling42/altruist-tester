@@ -321,6 +321,15 @@ def parse_contract(line: str) -> dict | None:
         result["probes"] = _probes(meta["probes"], result)
     if sensor == "ICS43434":
         result["noise"] = _noise(meta.get("noise"), result)
+        main = parsed_channels["main"]
+        require(
+            all(
+                item["seq"] == main["ok_total"]
+                and item["measured_ms"] == main["last_ok_ms"]
+                for item in samples
+            ),
+            "noise_measurement_conflict",
+        )
     elif "noise" in meta:
         require(meta["noise"] is None, "unexpected_noise")
     return result

@@ -7,7 +7,7 @@ from datetime import datetime
 
 from altruist_tester.rules.cadence import SensorCadenceFinding, SensorCadenceReport
 from altruist_tester.rules.presence import canonical_metric_name
-from altruist_tester.sensor_contract import metric_channel
+from altruist_tester.sensor_contract import METRICS, metric_channel
 
 DAY_MS = 86400000
 
@@ -237,6 +237,9 @@ class SensorAcceptanceLedger:
     def _noise(self, snapshot: dict, state: dict, key: tuple, first: bool) -> None:
         noise = snapshot["noise"]
         baseline = state["baseline_ms"]
+        if first:
+            state["baseline_blocks"] = noise["successful_blocks_total"]
+            state["min_rate_hz"] = None
         for window in noise["windows"]:
             if window["seq"] <= state["last_window_seq"]:
                 continue
@@ -245,6 +248,8 @@ class SensorAcceptanceLedger:
                 continue
             state["full_noise_windows"] += 1
             hz = window["successful_blocks"] / 300
+            if state["min_rate_hz"] is None or hz < state["min_rate_hz"]:
+                state["min_rate_hz"] = hz
             if hz < 2:
                 self.note(
                     (key, "rate"),
@@ -339,6 +344,48 @@ def acceptance_findings(report: dict, reference_time: datetime | None) -> list[d
                 )
             )
     return findings
+
+
+def measurement_coverage(report: dict, duration_seconds: int) -> dict:
+    """Compare fresh slow readings with nominal periods, independently of verdict."""
+    settings = report.get("expected_settings") or {}
+    states = {s["sensor"]: s for s in report.get("acceptance", {}).get("sensors", [])}
+    if report.get("issues", {}).get("reboot"):
+        # A combined percentage would silently stitch two different boots.
+        return {"interrupted": True}
+    activity = report.get("activity_only", [])
+    slow = {}
+    for sensor, config in settings.items():
+        if sensor == "ICS43434":
+            continue
+        interval = config["measurement_interval_ms"]
+        expected = duration_seconds * 1000 // interval
+        metrics = states.get(sensor, {}).get("metrics", {})
+        for name in sorted(METRICS[sensor]):
+            channel = metric_channel(sensor, name)
+            if channel == "gas" and (
+                not config["gas_enabled"] or "BME680.gas" in activity
+            ):
+                continue
+            count = metrics.get(name, {}).get("successes", 0)
+            slow[f"{sensor}.{name}"] = {
+                "fresh": count,
+                "nominal": expected,
+                "percent": round(100 * count / expected, 1) if expected else None,
+            }
+    result = {"slow": slow}
+    state = states.get("ICS43434")
+    if state and "baseline_blocks" in state and "ICS43434.main" not in activity:
+        mic = next(s for s in report["sensors"] if s["sensor"] == "ICS43434")
+        if "probes" not in mic:
+            result["microphone"] = {
+                "blocks": mic["noise"]["successful_blocks_total"]
+                - state["baseline_blocks"],
+                "windows": state["full_noise_windows"],
+                "min_rate_hz": state["min_rate_hz"],
+                "failed": state["channels"]["main"]["capture_failed"],
+            }
+    return result
 
 
 def check_observation_cadence(

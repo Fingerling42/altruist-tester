@@ -6,13 +6,16 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from altruist_tester.sensor_acceptance import check_observation_cadence
+from altruist_tester.sensor_acceptance import (
+    check_observation_cadence,
+    measurement_coverage,
+)
 from altruist_tester.sensor_contract import METRICS
 from altruist_tester.sensor_observations import (
     SensorObservationTracker,
     observation_findings,
 )
-from tests.helpers import uart_snapshot
+from tests.helpers import uart_settings, uart_snapshot
 
 START = datetime(2026, 11, 18, 23, 59, tzinfo=UTC)
 
@@ -334,6 +337,61 @@ def test_historical_and_incomplete_noise_windows_do_not_pass():
     tracker = SensorObservationTracker(capture_started_at=START)
     feed(tracker, audio(at=310000, blocks=1550, windows=[window]))
     assert ("SENSOR_NOISE_COVERAGE", "warn") in codes(tracker)
+
+
+def test_coverage_counts_nominal_periods_and_unseen_required_sensors():
+    tracker = SensorObservationTracker(
+        capture_started_at=START,
+        expected_settings={s: uart_settings(s) for s in ("SCD4x", "BME680")},
+        activity_only=("BME680.gas",),
+    )
+    for i in range(1, 18):
+        data = slow("BME680", at=i * 300000, seq=i)
+        feed(tracker, data, i * 300)
+        feed(tracker, data, i * 300)
+    report = tracker.as_dict()
+    before = results(tracker, 5400)
+    coverage = measurement_coverage(report, 5400)["slow"]
+    assert coverage["BME680.temperature"] == {
+        "fresh": 17,
+        "nominal": 18,
+        "percent": 94.4,
+    }
+    assert coverage["SCD4x.co2"]["percent"] == 0
+    assert "BME680.voc_ppb" not in coverage
+    assert measurement_coverage(report, 90)["slow"]["SCD4x.co2"]["percent"] is None
+    assert results(tracker, 5400) == before
+    report["issues"]["reboot"] = 1
+    assert measurement_coverage(report, 5400) == {"interrupted": True}
+
+
+def test_coalesced_audio_updates_are_not_lost_uart_measurements():
+    tracker = SensorObservationTracker(
+        capture_started_at=START,
+        expected_settings={"ICS43434": uart_settings("ICS43434")},
+    )
+    feed(tracker, audio(at=0, blocks=0, gap=0))
+    window = dict(
+        seq=1, start_ms=0, end_ms=300000, active_ms=300000, successful_blocks=750
+    )
+    data = audio(at=300000, blocks=750, snapshot_seq=2, windows=[window])
+    assert len(feed(tracker, data, 300)) == 2
+    assert not feed(tracker, data, 300)
+    assert tracker.unobserved_updates == 0
+    assert measurement_coverage(tracker.as_dict(), 300) == {
+        "slow": {},
+        "microphone": {"blocks": 750, "failed": 0, "windows": 1, "min_rate_hz": 2.5},
+    }
+
+
+@pytest.mark.parametrize("key", ["seq", "measured_ms"])
+def test_noise_values_must_come_from_the_same_successful_block(key):
+    tracker = SensorObservationTracker()
+    data = audio(at=1000, blocks=10)
+    data["ICS43434"]["noiseAvg"]["observation"][key] -= 1
+    event, samples = tracker.feed(json.dumps(data), START)
+    assert event == {"invalid_reason": "noise_measurement_conflict"}
+    assert not samples
 
 
 @pytest.mark.parametrize(

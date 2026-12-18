@@ -100,6 +100,43 @@ def _acceptance_coverage(details: dict[str, Any]) -> Iterator[str]:
     yield "Check separately: SD contents if fitted, local Wi-Fi, controls and release."
 
 
+def _measurement_lines(coverage: dict | None) -> Iterator[str]:
+    if not coverage:
+        return
+    if coverage.get("interrupted"):
+        yield "Measurement coverage unavailable across device reboots."
+        return
+    groups = {}
+    for name, row in coverage.get("slow", {}).items():
+        sensor, metric = name.split(".", 1)
+        key = sensor, row["fresh"], row["nominal"], row["percent"]
+        groups.setdefault(key, []).append(metric)
+    for (sensor, fresh, nominal, percent), names in groups.items():
+        ratio = f"{fresh}/{nominal} ({percent:g}%)" if nominal else f"{fresh} (n/a)"
+        yield f"{sensor} {', '.join(names)}: {ratio} fresh per metric vs nominal"
+    if mic := coverage.get("microphone"):
+        hz = mic["min_rate_hz"]
+        rate = f"{hz:.2f} Hz" if hz is not None else "unverified"
+        yield (
+            f"ICS43434 after baseline: {mic['blocks']} good blocks, "
+            f"{mic['failed']} failed, {mic['windows']} full windows, min rate {rate}"
+        )
+
+
+def _gas_lines(gas: dict | None) -> Iterator[str]:
+    if gas:
+        yield (
+            f"BME680 gas after baseline: {gas['status']} "
+            f"({gas['valid']} valid, {sum(gas['invalid'].values())} invalid, "
+            f"{gas['unseen']} unseen, {gas['consecutive_valid']} valid in a row)"
+        )
+        yield f"Invalid attempts: {gas['invalid'] or 'none'}"
+        yield (
+            f"Longest observed gap: {gas['max_gap_seconds']:g}s. "
+            "Physical probes only. VOC accuracy and readiness unverified."
+        )
+
+
 def _sd_lines(sd: object) -> Iterator[str]:
     if not isinstance(sd, dict) or not sd:
         return
@@ -268,19 +305,8 @@ def _append_final_report_details(lines: list[str], details: dict[str, Any]) -> N
     subsystem_health = details.get("subsystem_health")
     observations = details.get("sensor_observations")
     if isinstance(observations, dict):
-        if gas := observations.get("gas_probe"):
-            lines.extend(
-                [
-                    "",
-                    f"BME680 gas after baseline: {gas['status']} "
-                    f"({gas['valid']} valid, {sum(gas['invalid'].values())} invalid, "
-                    f"{gas['unseen']} unseen, "
-                    f"{gas['consecutive_valid']} valid in a row)",
-                    f"- Invalid attempts: {gas['invalid'] or 'none'}",
-                    f"- Longest observed gap: {gas['max_gap_seconds']:g}s. "
-                    "Physical probes only. VOC accuracy and readiness unverified.",
-                ]
-            )
+        lines.extend(_measurement_lines(details.get("measurement_coverage")))
+        lines.extend(_gas_lines(observations.get("gas_probe")))
         lines.extend(
             [
                 "",
@@ -818,6 +844,10 @@ def _append_batch_report_device_details(
             device_id = conflict.get("device_id") or "unknown"
             lines.append(f"    - {source}: {device_id}")
     lines.extend(f"  {line}" for line in _snapshot_lines(device.get("snapshot_counts")))
+    lines.extend(
+        f"  {line}" for line in _measurement_lines(device.get("measurement_coverage"))
+    )
+    lines.extend(f"  {line}" for line in _gas_lines(device.get("gas_probe")))
     lines.extend(f"  {line}" for line in _sd_lines(device.get("sd_diagnostics")))
     failed_checks = device.get("failed_checks")
     if isinstance(failed_checks, list) and failed_checks:

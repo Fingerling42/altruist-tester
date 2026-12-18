@@ -74,6 +74,8 @@ max_consecutive_failures = 3
 # These examples assume send=30000 ms, SDS=300000 ms and enabled gas on Insight.
 # BUILD is saved separately; an unknown BUILD is never mapped to a local checkout.
 [observations]
+# Full ICS43434 measurements. Reported blocks and 300 s active windows
+# are independent of the number of paired UART dBA snapshots.
 firmware_source = "Altruist debug UART v2"
 settings_rule = "BME/SCD max(300000,send); SDS max(30000,SDS); noise fetch=100"
 

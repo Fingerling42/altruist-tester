@@ -356,6 +356,15 @@ firmware revision. Credentials and transport URLs do not belong in settings.
 
 ### Noise evidence
 
+For measured ICS43434, both running dBA aggregates advance with each
+successful I²S block. Their `seq` and `measured_ms` must match
+`main.ok_total` and `main.last_ok_ms`. A failure retains the previous
+successful identities. Pausing for SDS does not consume an attempt.
+Publication is coalesced, so intermediate block identities do not count
+toward `unobserved_updates` for on-update sensors. Missing UART snapshots
+are still tracked by `snapshot_seq`. A counter jump alone cannot yield
+more than one fresh pair of measurements per snapshot.
+
 ICS43434 additionally requires noise with started_ms, successful_blocks_total,
 active_ms_total, last_ok_ms, sds_pause, interval, windows and window_current.
 Successful blocks equal main.ok_total. Active time equals elapsed time since
@@ -430,6 +439,14 @@ remaining warmup+collection allowance, capped at 20000 milliseconds per cycle;
 repeated/reentered cycle state cannot renew it. The temporal validator rejects
 a reset open gap without new successful blocks, including across snapshots.
 Noise-window statistics never become metric samples.
+
+The completed run and batch entries include `measurement_coverage.slow`
+per expected sensor/metric, excluding activity-only channels. The reference
+count is floor(duration / configured interval). The percentage is null if
+there is no complete period. `measurement_coverage.microphone` counts
+successful and failed blocks after the baseline and reports the lowest
+rate over complete accepted windows, or null without any. An observed reboot
+marks coverage interrupted. These fields do not set additional verdicts.
 
 Known sensor read/init SUBSYSTEM reasons corroborated by accepted v2 evidence
 use the ledger's recovery/budget decision. Unmatched and contract/overflow

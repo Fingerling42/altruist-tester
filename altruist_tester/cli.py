@@ -62,6 +62,7 @@ from altruist_tester.rules.presence import (
     UnknownExpectedSensorError,
     expected_metrics_for_sensors,
 )
+from altruist_tester.sensor_acceptance import measurement_coverage
 from altruist_tester.serial_logger import (
     SerialIdentityError,
     SerialLogProgress,
@@ -627,6 +628,10 @@ def _collect_device_result(
         "subsystem_health": summary.get("subsystem_health"),
         "sd_diagnostics": summary.get("sd_diagnostics"),
         "sensor_presence": summary.get("sensor_presence"),
+        "measurement_coverage": summary.get("measurement_coverage"),
+        "gas_probe": observations.get("gas_probe")
+        if isinstance(observations, dict)
+        else None,
         "snapshot_counts": (
             observations.get("snapshot_counts")
             if isinstance(observations, dict)
@@ -685,6 +690,8 @@ def _batch_device_entry(device_result: dict[str, object]) -> dict[str, object]:
         "finding_messages": device_result.get("finding_messages"),
         "failed_checks": device_result.get("failed_checks"),
         "snapshot_counts": device_result.get("snapshot_counts"),
+        "measurement_coverage": device_result.get("measurement_coverage"),
+        "gas_probe": device_result.get("gas_probe"),
         "sd_diagnostics": device_result.get("sd_diagnostics"),
         "failure_kind": device_result.get("failure_kind"),
         "summary_error": device_result.get("summary_error"),
@@ -2318,6 +2325,9 @@ def run(
         "keyword_alerts": list(stats.keyword_alerts),
         "sensor_samples_count": stats.sensor_samples_count,
         "sensor_observations": stats.sensor_observations,
+        "measurement_coverage": measurement_coverage(
+            stats.sensor_observations, duration_seconds
+        ),
         "rules": rules,
         **reports.as_dict(),
         "upload_stats": stats.upload_stats.as_dict(),

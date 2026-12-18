@@ -290,7 +290,7 @@ class SensorObservationTracker:
             key = sensor, item["metric"]
             prior = self.latest.get(key)
             is_new = item["seq"] > 0 and (prior is None or item["seq"] > prior["seq"])
-            if prior and is_new:
+            if prior and is_new and snapshot["settings"]["publication"] == "on_update":
                 self.unobserved_updates += max(0, item["seq"] - prior["seq"] - 1)
             if not is_new and item["seq"] > 0:
                 self.duplicates += 1

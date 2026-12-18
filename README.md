@@ -132,6 +132,21 @@ activity but cannot pass full measurement acceptance. Using a full profile on
 firmware that reports only probes causes a technical FAIL. The operator sees
 HOLD for the unsupported channel unless there is independent failure evidence.
 
+Use `configs/urban.example.toml` when the debug firmware publishes paired
+`noiseAvg` and `noiseMax` measurements in UART v2. Use the activity profile
+only for an explicit probe-only channel. A full measurement capture can
+verify dBA values, signal timing and failed blocks. A controlled sound test
+and microphone calibration are separate checks.
+
+Read `measurement_coverage` in the run and batch summaries. For each slow
+metric the report compares fresh capture readings with the number of complete
+configured periods in the requested duration (17/18 is 94.4%). This is a
+nominal reference, so an early first reading can produce over 100%. There
+is no additional percentage threshold. For the microphone, inspect valid
+and failed blocks after baseline, complete 300 s windows and their lowest
+rate. A partial window has no confirmed rate. See `gas_probe` in the batch
+entry for the separate physical check on Insight.
+
 Use `batch-generate --mode production` to write the stage into a new TOML,
 or set `mode = "production"` under `[batch]`. Each slot requires a model,
 profile and expected MAC. Without a duration the mode supplies its default.

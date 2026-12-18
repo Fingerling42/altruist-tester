@@ -940,6 +940,15 @@ def test_batch_report_lists_all_device_findings(monkeypatch, tmp_path):
                         "SDS": {"first_seq": 2, "received": 15, "missed": 1}
                     }
                 },
+                "measurement_coverage": {
+                    "slow": {"SDS.P1": {"fresh": 17, "nominal": 18, "percent": 94.4}},
+                    "microphone": {
+                        "blocks": 750,
+                        "windows": 1,
+                        "min_rate_hz": 2.5,
+                        "failed": 0,
+                    },
+                },
                 "rules": {"failed_checks": ["sensor_presence"]},
             },
         },
@@ -963,6 +972,9 @@ def test_batch_report_lists_all_device_findings(monkeypatch, tmp_path):
     assert "Last SD subsystem error" not in report
     assert summary["devices"][0]["snapshot_counts"]["SDS"]["missed"] == 1
     assert "SDS UART snapshots: 15 received, 1 missed, first seq 2" in report
+    assert "17/18 (94.4%) fresh per metric" in report
+    assert "750 good blocks, 0 failed, 1 full windows, min rate 2.50 Hz" in report
+    assert summary["devices"][0]["measurement_coverage"]["microphone"]["blocks"] == 750
     for index in range(1, 6):
         assert f"CHECK_{index}: Finding {index}" in report
 
