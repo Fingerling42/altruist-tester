@@ -100,6 +100,14 @@ def _acceptance_coverage(details: dict[str, Any]) -> Iterator[str]:
     yield "Check separately: SD contents if fitted, local Wi-Fi, controls and release."
 
 
+def _startup_line(startup: dict) -> str:
+    return (
+        f"Startup: {startup['status']}, BOOT {startup['boot']}, "
+        f"reset {startup['reset_reason']} ({startup['reset_code']}), "
+        f"first HEALTH uptime (s) {startup['first_uptime_sec']}"
+    )
+
+
 def _measurement_lines(coverage: dict | None) -> Iterator[str]:
     if not coverage:
         return
@@ -254,6 +262,8 @@ def _append_final_report_details(lines: list[str], details: dict[str, Any]) -> N
     last_metrics_text = _format_last_dev_metrics(details.get("last_dev_metrics") or {})
     last_metrics = details.get("last_dev_metrics") or {}
     boot_reset = details.get("boot_reset") or {}
+    if startup := details.get("startup"):
+        lines.append(_startup_line(startup))
     if isinstance(boot_reset, dict):
         last_boot = boot_reset.get("last_boot_event")
         last_boot_context = last_boot if isinstance(last_boot, dict) else {}
@@ -857,6 +867,8 @@ def _append_batch_report_device_details(
             source = conflict.get("source") or "unknown"
             device_id = conflict.get("device_id") or "unknown"
             lines.append(f"    - {source}: {device_id}")
+    if startup := device.get("startup"):
+        lines.append(f"  {_startup_line(startup)}")
     lines.extend(f"  {line}" for line in _snapshot_lines(device.get("snapshot_counts")))
     lines.extend(
         f"  {line}" for line in _measurement_lines(device.get("measurement_coverage"))

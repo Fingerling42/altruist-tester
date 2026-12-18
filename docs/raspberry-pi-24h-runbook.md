@@ -148,13 +148,19 @@ uv run altruist-tester batch-generate --mode production --output pair.toml \
   --urban-mac 01:02:03:04:05:06 --urban-profile configs/urban.example.toml \
   --insight-mac 01:02:03:04:05:07 --insight-profile configs/insight.example.toml
 uv run altruist-tester batch --config pair.toml --dry-run
-uv run altruist-tester batch --config pair.toml
+uv run altruist-tester batch --config pair.toml --wait-port
 ```
 
-3. If connecting after boot, request a status snapshot from the matching
-   device's web UI while USB capture is active. Confirm the BUILD model,
-   commit and debug profile in the run. A release build only emits support
-   logs and cannot supply the required measurements.
+3. For production, disconnect power after the dry run and before the last
+   command. Wait for the workers to wait for ports, then power up each unit.
+   Check for one BOOT with `power_on_reset` (code 1), matching HEALTH and a
+   stable or testing debug BUILD. The startup window also bounds the BOOT
+   delay and the apparent prior uptime at capture start. Inspect `startup`
+   for reset cause, first uptime and host receipt times. If BUILD is missing,
+   request a status snapshot from that device's web UI during capture.
+   A repeated identical BUILD is fine. If BOOT was missed or the unit was
+   reset via USB, repeat production from power-on. Preserve other failures.
+   A release build cannot supply the required measurements.
 4. Read the action for each slot in `batch_report.txt`. For RETEST check
    the cable, power and port, then run that slot alone with the same mode,
    MAC, model and profile. Preserve both directories. Escalate recurring

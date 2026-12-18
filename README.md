@@ -138,6 +138,14 @@ only for an explicit probe-only channel. A full measurement capture can
 verify dBA values, signal timing and failed blocks. A controlled sound test
 and microphone calibration are separate checks.
 
+Start production with `--wait-port` before applying power. A production PASS
+requires a stable or testing debug BUILD and `startup.status = power_on`.
+The tester matches the one-time BOOT to HEALTH by boot counter, reset reason,
+reset code and uptime. USB and software resets do not demonstrate power-on.
+Repeating a consistent BUILD via status can identify the firmware but cannot
+recover missing startup evidence. An otherwise clean capture without power-on
+evidence requires a repeat. Quick and soak also report the startup evidence.
+
 Read `measurement_coverage` in the run and batch summaries. For each slow
 metric the report compares fresh capture readings with the number of complete
 configured periods in the requested duration (17/18 is 94.4%). This is a

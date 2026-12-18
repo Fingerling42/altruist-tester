@@ -5,10 +5,11 @@ import pytest
 import serial
 from typer.testing import CliRunner
 
-from altruist_tester.acceptance import assess_capture
+from altruist_tester.acceptance import assess_capture, startup_evidence
 from altruist_tester.cli import app
 from altruist_tester.config import ConfigError, capture_window, load_batch_config
 from altruist_tester.ports import SerialPortInfo
+from altruist_tester.serial_logger import SerialLogStats
 from tests.cli_helpers import (
     patch_batch_worker_processes,
     worker_arg,
@@ -42,10 +43,18 @@ def capture(*findings):
             "last_build_event": {
                 "model": "urban",
                 "profile": "debug",
+                "channel": "stable",
                 "commit": "abcdef0",
             }
         },
         serial_lines_read=50,
+        startup={
+            "status": "power_on",
+            "boot": 9,
+            "first_uptime_sec": 65,
+            "reset_code": 1,
+            "reset_reason": "power_on_reset",
+        },
         sensor_observations={
             "selected": True,
             "sensors": [{"model": "urban", "device_id": MAC}],
@@ -179,6 +188,71 @@ def test_binding_and_late_build():
     assert assess_capture("production", "urban", MAC, details)["decision"] == "PASS"
     details["sensor_observations"]["sensors"][0]["model"] = "insight"
     assert assess_capture("production", "urban", MAC, details)["decision"] == "HOLD"
+
+
+@pytest.mark.parametrize(
+    "case,status",
+    [
+        ("ok", "power_on"),
+        ("usb", "reset"),
+        ("no_boot", "boot_missing"),
+        ("no_health", "incomplete"),
+        ("missing_reason", "incomplete"),
+        ("different_boot", "conflict"),
+        ("different_code", "conflict"),
+        ("two_boots", "conflict"),
+        ("impossible_time", "conflict"),
+        ("late", "late"),
+    ],
+)
+def test_production_correlates_boot_and_health_even_with_repeated_build(case, status):
+    details = capture()
+    build = details["firmware_build"]["last_build_event"]
+    build["channel"] = "testing"
+    boot = dict(
+        boot=9, reset_reason="power_on_reset", reset_code=1, ts="2026-01-01T00:00:05Z"
+    )
+    if case == "usb":
+        boot.update(reset_reason="usb_reset_flash_boot", reset_code=11)
+    health = dict(boot, ts="2026-01-01T00:01:05Z", uptime_sec=65)
+    if case == "different_boot":
+        health["boot"] = 10
+    elif case == "different_code":
+        health["reset_code"] = 4
+    elif case == "missing_reason":
+        health.pop("reset_reason")
+    elif case == "impossible_time":
+        health["uptime_sec"] = 59
+    elif case == "late":
+        health["uptime_sec"] = 665
+    stats = SerialLogStats(
+        lines_read=12,
+        bytes_read=555,
+        capture_started_at="2026-01-01T00:00:00Z",
+        boot_event_records=()
+        if case == "no_boot"
+        else (boot, boot)
+        if case == "two_boots"
+        else (boot,),
+        dev_metrics_records=() if case == "no_health" else (health,),
+        build_event_records=(build, build),
+    )
+    details["startup"] = startup_evidence(stats, 600)
+    assert details["startup"]["status"] == status
+    result = assess_capture("production", "urban", MAC, details)
+    assert result["decision"] == ("PASS" if case == "ok" else "RETEST")
+    assert assess_capture("quick", "urban", MAC, details)["decision"] == "PASS"
+    details["findings"] = capture(BUDGET)["findings"]
+    assert assess_capture("production", "urban", MAC, details)["decision"] == "FAIL"
+
+
+def test_production_requires_known_channel_even_for_debug():
+    details = capture()
+    details["firmware_build"]["last_build_event"].pop("channel")
+    assert (
+        assess_capture("production", "urban", MAC, details)["reason"]
+        == "BUILD_CHANNEL_UNCONFIRMED"
+    )
 
 
 def test_mode_requires_complete_preflight(tmp_path):
@@ -335,6 +409,8 @@ def test_mode_from_generator_to_batch_worker_and_report(monkeypatch, tmp_path):
     summary = json.loads((batch / "batch_summary.json").read_text())
     assert summary["mode"] == "production" and summary["verdict"] == "FAIL"
     assert summary["devices"][0]["acceptance"] == details["acceptance"]
+    assert summary["devices"][0]["startup"] == details["startup"]
+    assert "Startup: power_on, BOOT 9" in (batch / "batch_report.txt").read_text()
     assert summary["acceptance_counts"] == {"RETEST": 1}
     assert (
         "RETEST" in result.output

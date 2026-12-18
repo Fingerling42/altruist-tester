@@ -19,7 +19,12 @@ import serial
 import typer
 
 from altruist_tester import __version__
-from altruist_tester.acceptance import assess_capture, confirmed_failure, decision
+from altruist_tester.acceptance import (
+    assess_capture,
+    confirmed_failure,
+    decision,
+    startup_evidence,
+)
 from altruist_tester.artifacts import (
     BatchArtifacts,
     BatchDeviceArtifacts,
@@ -629,6 +634,7 @@ def _collect_device_result(
         "sd_diagnostics": summary.get("sd_diagnostics"),
         "sensor_presence": summary.get("sensor_presence"),
         "measurement_coverage": summary.get("measurement_coverage"),
+        "startup": summary.get("startup"),
         "gas_probe": observations.get("gas_probe")
         if isinstance(observations, dict)
         else None,
@@ -691,6 +697,7 @@ def _batch_device_entry(device_result: dict[str, object]) -> dict[str, object]:
         "failed_checks": device_result.get("failed_checks"),
         "snapshot_counts": device_result.get("snapshot_counts"),
         "measurement_coverage": device_result.get("measurement_coverage"),
+        "startup": device_result.get("startup"),
         "gas_probe": device_result.get("gas_probe"),
         "sd_diagnostics": device_result.get("sd_diagnostics"),
         "failure_kind": device_result.get("failure_kind"),
@@ -2212,6 +2219,7 @@ def run(
         "device_identity_resolved",
         **final_device_identity,
     )
+    startup = startup_evidence(stats, tester_config.log_contract_startup_window_seconds)
     if profile_error := firmware_profile_error(stats):
         artifacts.append_event(
             "serial_capture_stopped" if mode else "serial_capture_completed",
@@ -2220,6 +2228,7 @@ def run(
         )
         details = {
             "firmware_build": stats.build_events.as_dict(),
+            "startup": startup,
             "build_event_records": list(stats.build_event_records),
             "serial_lines_read": stats.lines_read,
             "serial_bytes_read": stats.bytes_read,
@@ -2245,6 +2254,7 @@ def run(
         # A short window cannot establish missing, late or unrecovered readings.
         partial = {
             "capture_interrupted": True,
+            "startup": startup,
             "serial_lines_read": stats.lines_read,
             "serial_bytes_read": stats.bytes_read,
             "serial_capture_started_at": stats.capture_started_at,
@@ -2313,6 +2323,7 @@ def run(
         "max_serial_silence_seconds": reports.serial_silence.max_silence_seconds,
         **stats.dev_metrics.as_dict(),
         "boot_reset": stats.boot_events.as_dict(),
+        "startup": startup,
         "boot_event_records": list(stats.boot_event_records),
         "firmware_build": stats.build_events.as_dict(),
         "build_event_records": list(stats.build_event_records),

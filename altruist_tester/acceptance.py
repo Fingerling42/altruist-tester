@@ -1,6 +1,60 @@
 """Operator actions for one capture. Shipping requires separate final checks."""
 
+from datetime import datetime
 from typing import Any
+
+from altruist_tester.serial_logger import SerialLogStats
+
+
+def startup_evidence(stats: SerialLogStats, startup_window_seconds: int) -> dict:
+    """Correlate the one-time BOOT with HEALTH independently of repeatable BUILD."""
+    boots = stats.boot_event_records
+    health = stats.dev_metrics_records
+    boot = boots[0] if boots else {}
+    first = health[0] if health else {}
+    uptime = first.get("uptime_sec")
+    keys = ("boot", "reset_reason", "reset_code")
+    evidence = {k: boot.get(k) for k in keys}
+    if not boots:
+        status = "boot_missing"
+    elif len(boots) != 1 or any(
+        row.get(k) is not None and boot.get(k) is not None and row[k] != boot[k]
+        for row in health
+        for k in keys
+    ):
+        status = "conflict"
+    elif (
+        not stats.capture_started_at
+        or type(uptime) is not int
+        or uptime < 0
+        or any(first.get(k) is None or boot.get(k) is None for k in keys)
+        or not boot.get("ts")
+        or not first.get("ts")
+    ):
+        status = "incomplete"
+    else:
+        start = datetime.fromisoformat(stats.capture_started_at)
+        boot_at = datetime.fromisoformat(boot["ts"])
+        health_at = datetime.fromisoformat(first["ts"])
+        elapsed = (health_at - start).total_seconds()
+        evidence["boot_elapsed_sec"] = (boot_at - start).total_seconds()
+        evidence["first_health_elapsed_sec"] = elapsed
+        # HEALTH uptime is truncated to whole seconds.
+        if (
+            not start <= boot_at <= health_at
+            or (health_at - boot_at).total_seconds() >= uptime + 1
+        ):
+            status = "conflict"
+        elif (
+            evidence["boot_elapsed_sec"] > startup_window_seconds
+            or uptime - elapsed >= startup_window_seconds
+        ):
+            status = "late"
+        elif boot["reset_reason"] == "power_on_reset" and boot["reset_code"] == 1:
+            status = "power_on"
+        else:
+            status = "reset"
+    return {"status": status, "first_uptime_sec": uptime, **evidence}
 
 
 def decision(mode: str, result: str, reason: str, action: str) -> dict[str, Any]:
@@ -184,6 +238,21 @@ def assess_capture(
             findings[0]["code"] if findings else "REVIEW",
             "Review remaining findings",
         )
+    if mode == "production":
+        if build.get("channel") not in {"stable", "testing"}:
+            return decision(
+                mode,
+                "HOLD",
+                "BUILD_CHANNEL_UNCONFIRMED",
+                "Confirm stable or testing debug BUILD",
+            )
+        if details.get("startup", {}).get("status") != "power_on":
+            return decision(
+                mode,
+                "RETEST",
+                "POWER_ON_UNCONFIRMED",
+                "Capture BOOT and HEALTH from a fresh power-on",
+            )
     return decision(
         mode,
         "PASS",
