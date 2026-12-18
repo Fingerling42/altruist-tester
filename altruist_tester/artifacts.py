@@ -60,6 +60,46 @@ def _format_finding_line(finding: dict[str, Any]) -> str:
     return f"- [{severity}] {code}: {message}"
 
 
+def _acceptance_line(choice: dict[str, Any]) -> str:
+    return (
+        f"Acceptance ({choice['mode']}): {choice['decision']} "
+        f"[{choice['reason']}] - {choice['action']}. No shipping authorization."
+    )
+
+
+def _acceptance_coverage(details: dict[str, Any]) -> Iterator[str]:
+    yield f"Expected: {details['device_model']} {details['expected_mac']}"
+    if details.get("capture_interrupted"):
+        yield "USB interrupted. Only confirmed findings follow."
+        for finding in details["findings"]:
+            yield _format_finding_line(finding)
+    if "verdict" not in details:
+        yield "Incomplete capture. No full-window verdict."
+        return
+    if details["acceptance"]["mode"] == "quick":
+        yield "Short screen only. Production and long-term stability unverified."
+    for name in (
+        "sensor_presence",
+        "sensor_ranges",
+        "sensor_flatlines",
+        "sensor_cadence",
+        "runtime_counters",
+        "serial_silence",
+        "log_contract",
+        "subsystem_health",
+        "upload_health",
+    ):
+        yield f"- {name}: {details[name]['status']}"
+    for item in details["sensor_cadence"]["findings"]:
+        yield (
+            f"- {item['sensor']}/{item['metric']}: {item['samples_count']} fresh, "
+            f"cadence {item['status']} (minimum 3 for positive cadence)"
+        )
+    for pair in details["sensor_observations"].get("activity_only", []):
+        yield f"- {pair}: activity only, measurements unverified"
+    yield "Check separately: SD contents if fitted, local Wi-Fi, controls and release."
+
+
 def _sd_lines(sd: object) -> Iterator[str]:
     if not isinstance(sd, dict) or not sd:
         return
@@ -401,6 +441,7 @@ class RunArtifacts:
     duration_input: str
     duration_seconds: int
     device_identity: dict[str, Any] | None = None
+    mode: str | None = None
     serial_log: Path = field(init=False)
     events_jsonl: Path = field(init=False)
     samples_jsonl: Path = field(init=False)
@@ -496,6 +537,7 @@ class RunArtifacts:
             "baud": self.baud,
             "duration": self.duration_input,
             "duration_sec": self.duration_seconds,
+            **({"mode": self.mode} if self.mode else {}),
             "artifacts": {
                 "serial_log": str(self.serial_log),
                 "events_jsonl": str(self.events_jsonl),
@@ -549,6 +591,11 @@ class RunArtifacts:
                 f"Duration: {self.duration_input} ({self.duration_seconds}s)",
             ]
         )
+        if self.mode:
+            lines.append(f"Mode: {self.mode}")
+        if details and details.get("acceptance"):
+            lines.append(_acceptance_line(details["acceptance"]))
+            lines.extend(_acceptance_coverage(details))
         if message is not None:
             lines.extend(["", message])
         if details is not None:
@@ -665,6 +712,7 @@ def _write_batch_summary(
         "started_at": format_timestamp(artifacts.started_at),
         "duration": artifacts.config.duration_input,
         "duration_sec": artifacts.config.duration_seconds,
+        **({"mode": artifacts.config.mode} if artifacts.config.mode else {}),
         "baud": artifacts.config.baud,
         "output_dir": str(artifacts.config.output_dir),
         "device_config": (
@@ -686,6 +734,8 @@ def _write_batch_summary(
         summary["finished_at"] = format_timestamp(finished_at)
     if message is not None:
         summary["message"] = message
+    if artifacts.config.previous_batch:
+        summary["previous_batch"] = str(artifacts.config.previous_batch)
     if worker_results:
         summary["workers"] = list(worker_results)
     if device_results:
@@ -723,6 +773,8 @@ def _append_batch_report_device_details(
             f"  report: {device.get('report_txt') or 'unknown'}",
         ]
     )
+    if choice := device.get("acceptance"):
+        lines.append("  " + _acceptance_line(choice))
     usb_serial = device.get("usb_serial")
     by_id = device.get("by_id")
     by_path = device.get("by_path")
@@ -801,6 +853,13 @@ def _write_batch_report(
             f"Output dir: {artifacts.config.output_dir}",
         ]
     )
+    if artifacts.config.mode:
+        lines.append(f"Mode: {artifacts.config.mode}")
+    if artifacts.config.previous_batch:
+        lines.append(f"Previous batch: {artifacts.config.previous_batch}")
+        lines.append(
+            "Review prior decisions separately. This attempt does not clear them."
+        )
     if message is not None:
         lines.extend(["", message])
     if aggregate is not None:
@@ -815,6 +874,9 @@ def _write_batch_report(
                 f"{aggregate.get('devices_failed')} fail",
             ]
         )
+    if aggregate and aggregate.get("acceptance_counts"):
+        counts = aggregate["acceptance_counts"]
+        lines.append("Acceptance: " + ", ".join(f"{n} {k}" for k, n in counts.items()))
     lines.extend(["", "Devices:"])
     if aggregate is not None and isinstance(aggregate.get("devices"), list):
         for device in aggregate["devices"]:
@@ -916,6 +978,7 @@ def create_run_artifacts(
     duration_seconds: int,
     device_identity: dict[str, Any] | None = None,
     started_at: datetime | None = None,
+    mode: str | None = None,
 ) -> RunArtifacts:
     """Create and initialize the artifact directory for one run.
 
@@ -935,6 +998,7 @@ def create_run_artifacts(
     run_dir.mkdir(parents=True)
     artifacts = RunArtifacts(
         run_id=run_dir.name,
+        mode=mode,
         run_dir=run_dir,
         started_at=started_at,
         port=port,

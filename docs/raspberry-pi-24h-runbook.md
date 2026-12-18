@@ -131,6 +131,46 @@ that label. Then repeat for the next slot. When all devices are connected, run
 `uv run altruist-tester ports` again and check that every expected port is
 listed.
 
+## Acceptance on the stand
+
+1. Close serial consoles, including Web Serial tabs. Confirm each MAC with
+   `altruist-tester ports`. Assign the model from the label and select the
+   matching debug UART v2 profile. Check expected settings and prepare Wi-Fi.
+   For firmware exposing only microphone or gas activity probes, substitute
+   `urban-activity.example.toml` or `insight-activity.example.toml` as applicable.
+   Keep the measurement limitation open for final review.
+2. Select a [capture mode](../README.md#acceptance-modes). Replace the example
+   MACs. Use a new filename and inspect both mappings before starting.
+
+```bash
+uv run altruist-tester batch-generate --mode production --output pair.toml \
+  --urban-mac 01:02:03:04:05:06 --urban-profile configs/urban.example.toml \
+  --insight-mac 01:02:03:04:05:07 --insight-profile configs/insight.example.toml
+uv run altruist-tester batch --config pair.toml --dry-run
+uv run altruist-tester batch --config pair.toml
+```
+
+3. If connecting after boot, request a status snapshot from the matching
+   device's web UI while USB capture is active. Confirm the BUILD model,
+   commit and debug profile in the run. A release build only emits support
+   logs and cannot supply the required measurements.
+4. Read the action for each slot in `batch_report.txt`. For RETEST check
+   the cable, power and port, then run that slot alone with the same mode,
+   MAC, model and profile. Preserve both directories. Escalate recurring
+   gaps across units before blaming a sensor. Keep HOLD and FAIL units
+   separate until reviewed. After an EPD BUSY timeout, visually confirm the
+   screen refreshes and shows current readings. Recovery messages alone cannot
+   confirm the image. A quick check cannot clear a unit for shipment.
+5. For a single-slot repeat, substitute the previous batch directory and the
+   exact slot name from its report. Keep the model, MAC, mode and duration
+   unchanged. Confirm the current port and profile, then remove `--dry-run`.
+   Review the linked reports together. Never combine partial windows.
+
+```bash
+uv run altruist-tester batch --config pair.toml --previous-batch runs/batch_ID \
+  --retry-slot urban-010203040506 --dry-run
+```
+
 ## Start a 24-hour Run
 
 Create a dedicated artifact directory:

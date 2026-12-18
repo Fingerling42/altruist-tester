@@ -8,6 +8,7 @@ import subprocess
 import sys
 import textwrap
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
@@ -18,6 +19,7 @@ import serial
 import typer
 
 from altruist_tester import __version__
+from altruist_tester.acceptance import assess_capture, confirmed_failure, decision
 from altruist_tester.artifacts import (
     BatchArtifacts,
     BatchDeviceArtifacts,
@@ -38,10 +40,12 @@ from altruist_tester.config import (
     BatchDeviceConfig,
     ConfigError,
     TesterConfig,
+    capture_window,
     load_batch_config,
     load_tester_config,
     parse_mac,
     parse_wait_port_timeout,
+    validate_acceptance_profile,
     validate_batch_config,
 )
 from altruist_tester.duration import DurationParseError, parse_duration_seconds
@@ -197,6 +201,8 @@ def _print_batch_dry_run(config: BatchConfig) -> None:
     port_infos = list_serial_ports()
 
     typer.echo("Batch dry-run")
+    if config.mode:
+        typer.echo(f"- mode: {config.mode}")
     typer.echo(f"- duration: {config.duration_input} ({config.duration_seconds}s)")
     typer.echo(f"- baud: {config.baud}")
     typer.echo(f"- output_dir: {config.output_dir}")
@@ -295,6 +301,7 @@ def _explicit_batch_config(
 
 def _load_batch_cli_config(
     *,
+    mode: str | None,
     config: Path | None,
     ports: list[Path] | None,
     duration: str | None,
@@ -311,7 +318,7 @@ def _load_batch_cli_config(
                 param_hint="--config",
             )
         try:
-            batch_config = load_batch_config(config)
+            batch_config = load_batch_config(config, mode=mode)
         except ConfigError as exc:
             raise typer.BadParameter(str(exc), param_hint="--config") from exc
         if wait_port_timeout is not None:
@@ -331,6 +338,11 @@ def _load_batch_cli_config(
             batch_config = replace(batch_config, wait_port=True)
         return batch_config
 
+    if mode is not None:
+        raise typer.BadParameter(
+            "Acceptance needs --config with per-slot model and expected_mac",
+            param_hint="--mode",
+        )
     return _explicit_batch_config(
         ports=ports,
         duration=duration,
@@ -362,6 +374,8 @@ def _batch_worker_command(
         "--output-dir",
         str(device_artifacts.output_dir),
     ]
+    if config.mode:
+        command.extend(["--mode", config.mode])
     if device.effective_config is not None:
         command.extend(["--config", str(device.effective_config)])
     command.extend(
@@ -498,11 +512,11 @@ def _find_device_summary(output_dir: Path) -> Path | None:
     return candidates[-1]
 
 
-def _load_device_summary(path: Path) -> dict[str, object]:
+def _load_summary(path: Path) -> dict[str, object]:
     with path.open(encoding="utf-8") as handle:
         summary = json.load(handle)
     if not isinstance(summary, dict):
-        raise ValueError("summary.json must contain an object")
+        raise ValueError(f"{path.name} must contain an object")
     return summary
 
 
@@ -561,7 +575,7 @@ def _collect_device_result(
         summary_error = "summary.json not found"
     else:
         try:
-            summary = _load_device_summary(summary_path)
+            summary = _load_summary(summary_path)
         except (OSError, ValueError) as exc:
             summary_error = f"Could not read summary.json: {exc}"
             summary_path = None
@@ -580,6 +594,11 @@ def _collect_device_result(
         "model": device.model,
         "port": str(device.port),
         "config": str(device.effective_config) if device.effective_config else None,
+        **(
+            {"expected_mac": parse_mac(device.expected_mac)}
+            if device.expected_mac
+            else {}
+        ),
         "worker_status": worker_result.get("status"),
         "worker_returncode": worker_result.get("returncode"),
         "failure_kind": worker_result.get("failure_kind"),
@@ -599,6 +618,7 @@ def _collect_device_result(
         "run_dir": summary.get("run_dir"),
         "status": "failed" if summary_error else summary.get("status"),
         "verdict": summary.get("verdict"),
+        **({"acceptance": summary["acceptance"]} if "acceptance" in summary else {}),
         "device_identity": _device_identity_from_summary(summary),
         "findings_count": _findings_count(summary),
         "finding_messages": _finding_messages(summary),
@@ -641,6 +661,11 @@ def _batch_device_entry(device_result: dict[str, object]) -> dict[str, object]:
         "model": device_result.get("model"),
         "port": device_result.get("port"),
         "config": device_result.get("config"),
+        **(
+            {"expected_mac": device_result["expected_mac"]}
+            if "expected_mac" in device_result
+            else {}
+        ),
         "device_id": _device_identity_value(device_result, "device_id"),
         "mac": _device_identity_value(device_result, "mac"),
         "usb_serial": _device_identity_value(device_result, "usb_serial"),
@@ -651,6 +676,11 @@ def _batch_device_entry(device_result: dict[str, object]) -> dict[str, object]:
         "report_txt": device_result.get("report_txt"),
         "status": device_result.get("status"),
         "verdict": device_result.get("verdict"),
+        **(
+            {"acceptance": device_result["acceptance"]}
+            if "acceptance" in device_result
+            else {}
+        ),
         "findings_count": device_result.get("findings_count"),
         "finding_messages": device_result.get("finding_messages"),
         "failed_checks": device_result.get("failed_checks"),
@@ -1061,8 +1091,49 @@ def _write_final_batch_artifacts(
 ) -> dict[str, object]:
     finished_at = utc_now()
     worker_results_tuple = tuple(worker_results)
+    mode = artifacts.config.mode
+    if mode and status == "interrupted":
+        started = {r["slot"] for r in worker_results_tuple}
+        worker_results_tuple += tuple(
+            {"slot": d.slot, "status": "interrupted", "error": "Not started"}
+            for d in artifacts.devices
+            if d.slot not in started
+        )
     device_results = _collect_device_results(artifacts.devices, worker_results_tuple)
+    if mode:
+        for device in device_results:
+            choice = device.get("acceptance")
+            if (
+                not isinstance(choice, dict)
+                or choice.get("mode") != mode
+                or choice.get("decision") not in ("PASS", "RETEST", "HOLD", "FAIL")
+                or choice.get("shipment_authorized") is not False
+                or not all(
+                    isinstance(choice.get(k), str) and choice[k]
+                    for k in ("reason", "action")
+                )
+                or (
+                    choice["decision"] == "PASS"
+                    and (
+                        not _is_passed_device(device)
+                        or device["worker_returncode"] != 0
+                        or device["status"] != "completed"
+                        or _device_identity_value(device, "device_id")
+                        != device["expected_mac"]
+                    )
+                )
+            ):
+                device["acceptance"] = decision(
+                    mode,
+                    "RETEST",
+                    "INCOMPLETE_WORKER",
+                    "Check worker and repeat this slot",
+                )
     aggregate = _batch_aggregate(device_results)
+    if mode:
+        aggregate["acceptance_counts"] = dict(
+            Counter(d["acceptance"]["decision"] for d in device_results)
+        )
     if status != "interrupted" and aggregate["verdict"] == "FAIL":
         status = "failed"
     artifacts.write_summary(
@@ -1119,6 +1190,8 @@ def _print_batch_result(
             reason = ", ".join(device.get("failed_checks") or [])
         if not reason and device.get("findings_count"):
             reason = f"{device['findings_count']} finding(s)"
+        if choice := device.get("acceptance"):
+            reason = f"{choice['decision']} - {choice['action']} ({choice['reason']})"
         rows.append(
             (
                 terminal_text(str(device["slot"])),
@@ -1142,6 +1215,8 @@ def _print_batch_result(
         f"Results: {aggregate['devices_passed']} pass, "
         f"{aggregate['devices_warned']} warn, {aggregate['devices_failed']} fail"
     )
+    if counts := aggregate.get("acceptance_counts"):
+        typer.echo("Acceptance: " + ", ".join(f"{n} {k}" for k, n in counts.items()))
     typer.echo(f"{'SLOT':<{slot_width}}  {'RESULT':<{result_width}}  EXIT  DETAILS")
     for slot, result, code, reason in rows:
         shade = (
@@ -1572,7 +1647,13 @@ def batch_generate(
             ),
         ),
     ] = None,
-    duration: Annotated[str, typer.Option("--duration")] = "24h",
+    mode: Annotated[
+        str | None,
+        typer.Option("--mode", help="Acceptance stage: quick, production or soak."),
+    ] = None,
+    duration: Annotated[
+        str | None, typer.Option("--duration", help="Default without --mode: 24h.")
+    ] = None,
     baud: Annotated[
         int,
         typer.Option("--baud", min=1, help="Serial baud rate for all batch devices."),
@@ -1596,14 +1677,14 @@ def batch_generate(
 ) -> None:
     """Generate a mixed batch from MAC lists using existing tester profiles."""
     try:
-        parse_duration_seconds(duration)
         content = generate_batch_toml(
             [
                 ("urban", urban_mac or [], urban_profile),
                 ("insight", insight_mac or [], insight_profile),
             ],
             destination=output,
-            duration=duration,
+            mode=mode,
+            duration="24h" if mode is None and duration is None else duration,
             baud=baud,
             output_dir=output_dir,
             port_template=port_template,
@@ -1618,8 +1699,61 @@ def batch_generate(
         raise typer.BadParameter(str(exc)) from exc
 
 
+def _retry_slot(config: BatchConfig, slot: str, previous: Path) -> BatchConfig:
+    device = next((d for d in config.devices if d.slot == slot), None)
+    if not config.mode or device is None:
+        raise typer.BadParameter(
+            "Select an existing slot in an acceptance batch", param_hint="--retry-slot"
+        )
+    try:
+        summary = _load_summary(previous / "batch_summary.json")
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc), param_hint="--previous-batch") from exc
+    entries = summary.get("devices")
+    if (
+        not summary.get("finished_at")
+        or summary.get("mode") != config.mode
+        or summary.get("duration_sec") != config.duration_seconds
+        or not isinstance(entries, list)
+    ):
+        raise typer.BadParameter(
+            "Expected a finished batch with the same mode and duration",
+            param_hint="--previous-batch",
+        )
+    matches = [d for d in entries if isinstance(d, dict) and d.get("slot") == slot]
+    mac = parse_mac(device.expected_mac)
+    if (
+        len(matches) != 1
+        or matches[0].get("model") != device.model
+        or matches[0].get("identity_conflicts")
+        or matches[0].get("expected_mac") != mac
+        or matches[0].get("device_id") not in (None, mac)
+    ):
+        raise typer.BadParameter(
+            "Previous slot, model and MAC must match", param_hint="--retry-slot"
+        )
+    return replace(config, devices=(device,), previous_batch=previous.resolve())
+
+
 @app.command()
 def batch(
+    retry_slot: Annotated[
+        str | None,
+        typer.Option("--retry-slot", help="Repeat one slot with --previous-batch."),
+    ] = None,
+    previous_batch: Annotated[
+        Path | None,
+        typer.Option(
+            "--previous-batch",
+            help="Prior batch directory for --retry-slot.",
+            exists=True,
+            file_okay=False,
+        ),
+    ] = None,
+    mode: Annotated[
+        str | None,
+        typer.Option("--mode", help="Acceptance stage: quick, production or soak."),
+    ] = None,
     config: Annotated[
         Path | None,
         typer.Option(
@@ -1717,6 +1851,7 @@ def batch(
     """Run or preview a USB batch burn-in using one worker per device."""
 
     batch_config = _load_batch_cli_config(
+        mode=mode,
         config=config,
         ports=port,
         duration=duration,
@@ -1726,6 +1861,17 @@ def batch(
         wait_port=wait_port,
         wait_port_timeout=wait_port_timeout,
     )
+
+    if retry_slot is not None or previous_batch is not None:
+        if retry_slot is None or previous_batch is None:
+            raise typer.BadParameter(
+                "Provide --retry-slot and --previous-batch together"
+            )
+        batch_config = _retry_slot(batch_config, retry_slot, previous_batch)
+        typer.echo(
+            f"Previous batch: {terminal_text(str(batch_config.previous_batch))}. "
+            "Review prior decisions separately."
+        )
 
     if require_expected_mac:
         missing_slots = [
@@ -1791,13 +1937,16 @@ def run(
             help="Maximum time for --wait-port: 30s, 2m, or infinite.",
         ),
     ] = "2m",
+    mode: Annotated[
+        str | None,
+        typer.Option("--mode", help="Acceptance stage: quick, production or soak."),
+    ] = None,
     duration: Annotated[
-        str,
+        str | None,
         typer.Option(
-            "--duration",
-            help="Test duration, for example 30s, 10m, 2h, or 24h.",
+            "--duration", help="Required without --mode. Examples: 30s, 10m, 2h, 24h."
         ),
-    ] = ...,
+    ] = None,
     baud: Annotated[
         int,
         typer.Option(
@@ -1875,8 +2024,8 @@ def run(
     """
 
     try:
-        duration_seconds = parse_duration_seconds(duration)
-    except DurationParseError as exc:
+        duration, duration_seconds = capture_window(mode, duration)
+    except ConfigError as exc:
         raise typer.BadParameter(str(exc), param_hint="--duration") from exc
 
     try:
@@ -1896,6 +2045,15 @@ def run(
         raise typer.BadParameter(str(exc), param_hint="--config") from exc
 
     device_model = _normalize_device_model(device_model)
+    if mode:
+        if not expected_mac:
+            raise typer.BadParameter(
+                "Acceptance requires --expected-mac", param_hint="--expected-mac"
+            )
+        try:
+            validate_acceptance_profile(device_model, tester_config)
+        except ConfigError as exc:
+            raise typer.BadParameter(str(exc), param_hint="--config") from exc
     expected_sensors = (*tester_config.expected_sensors, *(expected_sensor or ()))
     expected_metrics = (*tester_config.expected_metrics, *(expected_metric or ()))
     try:
@@ -1927,27 +2085,52 @@ def run(
         duration_input=duration,
         duration_seconds=duration_seconds,
         device_identity=device_identity.as_dict(),
+        mode=mode,
     )
     artifacts.append_event(
         "device_identity_detected",
         **device_identity.as_dict(),
     )
 
-    if not resolved_port.exists():
-        message = f"Serial port does not exist: {resolved_port}"
-        write_worker_status(status_file, "ERROR", message=message)
-        artifacts.append_event(
-            "run_failed", reason="missing_serial_port", message=message
-        )
+    def fail_capture(reason: str, message: str, details: dict | None = None) -> None:
         finished_at = utc_now()
-        artifacts.write_summary("failed", message=message, finished_at=finished_at)
-        artifacts.write_report("failed", message=message, finished_at=finished_at)
-        typer.secho(
-            message,
-            fg=typer.colors.RED,
-            err=True,
+        artifacts.append_event("run_failed", reason=reason, message=message)
+        if mode:
+            retry = reason in {
+                "missing_serial_port",
+                "serial_capture_failed",
+                "serial_open_failed",
+            }
+            choice = (details or {}).get("acceptance") or decision(
+                mode,
+                "RETEST" if retry else "HOLD",
+                reason,
+                "Check USB and repeat this slot"
+                if retry
+                else "Check identity, profile and firmware",
+            )
+            details = {
+                **(details or {}),
+                "acceptance": choice,
+                "device_model": device_model,
+                "expected_mac": expected_mac,
+                "config": str(config) if config else None,
+            }
+            typer.echo(f"{choice['decision']}: {choice['action']}", err=True)
+        artifacts.write_summary(
+            "failed", message=message, finished_at=finished_at, extra=details
         )
+        artifacts.write_report(
+            "failed", message=message, finished_at=finished_at, details=details
+        )
+        write_worker_status(status_file, "ERROR", message=message)
+        typer.secho(message, fg=typer.colors.RED, err=True)
         raise typer.Exit(code=2)
+
+    if not resolved_port.exists():
+        fail_capture(
+            "missing_serial_port", f"Serial port does not exist: {resolved_port}"
+        )
 
     def verify_expected_usb() -> None:
         if expected_mac is None:
@@ -1955,7 +2138,8 @@ def run(
         observed = detect_device_identity(resolved_port, port_infos=list_serial_ports())
         actual = normalize_device_id(observed.usb_serial)
         if actual != expected_mac:
-            raise serial.SerialException(
+            error = SerialIdentityError if mode else serial.SerialException
+            raise error(
                 f"Expected USB MAC {expected_mac}, observed {actual or 'unavailable'} "
                 f"on {resolved_port}; refusing capture"
             )
@@ -2000,39 +2184,14 @@ def run(
                 **({"expected_device_id": expected_mac} if expected_mac else {}),
             )
     except SerialSettingsError as exc:
-        message = str(exc)
-        finished_at = utc_now()
-        artifacts.append_event(
-            "run_failed", reason="observation_settings", message=message
-        )
-        artifacts.write_summary(
-            "failed", message=message, finished_at=finished_at, extra=exc.details
-        )
-        artifacts.write_report(
-            "failed", message=message, finished_at=finished_at, details=exc.details
-        )
-        write_worker_status(status_file, "ERROR", message=message)
-        typer.secho(message, fg=typer.colors.RED, err=True)
-        raise typer.Exit(code=2) from exc
+        fail_capture("observation_settings", str(exc), exc.details)
     except (serial.SerialException, SerialIdentityError) as exc:
-        message = f"Serial capture failed on {resolved_port}: {exc}"
-        write_worker_status(status_file, "ERROR", message=message)
-        artifacts.append_event(
-            "run_failed",
-            reason=(
-                "identity_mismatch"
-                if isinstance(exc, SerialIdentityError)
-                else "serial_capture_failed"
-                if serial_opened
-                else "serial_open_failed"
-            ),
-            message=message,
+        reason = (
+            "identity_mismatch"
+            if isinstance(exc, SerialIdentityError)
+            else ("serial_capture_failed" if serial_opened else "serial_open_failed")
         )
-        finished_at = utc_now()
-        artifacts.write_summary("failed", message=message, finished_at=finished_at)
-        artifacts.write_report("failed", message=message, finished_at=finished_at)
-        typer.secho(message, fg=typer.colors.RED, err=True)
-        raise typer.Exit(code=2) from exc
+        fail_capture(reason, f"Serial capture failed on {resolved_port}: {exc}")
 
     finished_at = utc_now()
     serial_log_device_id = (
@@ -2048,12 +2207,9 @@ def run(
     )
     if profile_error := firmware_profile_error(stats):
         artifacts.append_event(
-            "serial_capture_completed",
+            "serial_capture_stopped" if mode else "serial_capture_completed",
             lines_read=stats.lines_read,
             bytes_read=stats.bytes_read,
-        )
-        artifacts.append_event(
-            "run_failed", reason="firmware_profile", message=profile_error
         )
         details = {
             "firmware_build": stats.build_events.as_dict(),
@@ -2065,15 +2221,7 @@ def run(
             "device_model": device_model,
             "config": str(config) if config is not None else None,
         }
-        artifacts.write_summary(
-            "failed", message=profile_error, finished_at=finished_at, extra=details
-        )
-        artifacts.write_report(
-            "failed", message=profile_error, finished_at=finished_at, details=details
-        )
-        write_worker_status(status_file, "ERROR", message=profile_error)
-        typer.secho(profile_error, fg=typer.colors.RED, err=True)
-        raise typer.Exit(code=2)
+        fail_capture("firmware_profile", profile_error, details)
     rule_result = evaluate_rules(
         stats,
         _rule_engine_config(
@@ -2086,6 +2234,36 @@ def run(
         ),
     )
     rules = rule_result.as_dict()
+    if stats.read_error is not None:
+        # A short window cannot establish missing, late or unrecovered readings.
+        partial = {
+            "capture_interrupted": True,
+            "serial_lines_read": stats.lines_read,
+            "serial_bytes_read": stats.bytes_read,
+            "serial_capture_started_at": stats.capture_started_at,
+            "device_identity": final_device_identity,
+            "firmware_build": stats.build_events.as_dict(),
+            "sensor_observations": stats.sensor_observations,
+            "sd_diagnostics": stats.sd_diagnostics,
+            "findings": [
+                f
+                for f in rules["findings"]
+                if confirmed_failure(f)
+                or f["code"]
+                in {
+                    "SENSOR_OBSERVATION_IDENTITY_CONFLICT",
+                    "SENSOR_ACTIVITY_ONLY_NOT_ENABLED",
+                }
+            ],
+        }
+        partial["acceptance"] = assess_capture(
+            mode, device_model, expected_mac, partial
+        )
+        fail_capture(
+            "serial_capture_failed",
+            f"Serial capture interrupted on {resolved_port}: {stats.read_error}",
+            partial,
+        )
     reports = rule_result.reports
     message = (
         f"Captured {stats.lines_read} serial lines "
@@ -2145,6 +2323,12 @@ def run(
         "upload_stats": stats.upload_stats.as_dict(),
         "device_identity": final_device_identity,
     }
+    if mode:
+        choice = assess_capture(mode, device_model, expected_mac, final_details)
+        final_details.update(acceptance=choice, expected_mac=expected_mac)
+        typer.echo(
+            f"{mode} {choice['decision']} ({choice['reason']}): {choice['action']}"
+        )
     artifacts.write_summary(
         run_status,
         message=message,

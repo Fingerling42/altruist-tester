@@ -451,6 +451,9 @@ In debug captures, `events.jsonl` records `sd_diagnostic` with a one-based
 | DEBUG `[SDCardLogger] Logged to:` under `/sensors_data/<sensor>/YYYY-MM-DD.csv` | `csv_write` | `sensor` |
 | `[W][sd_diskio.cpp:…] sdCommand()` CRC or token warning | `command_error` | `reason` of `crc` or `token` |
 
+For `sdCommand()` the Arduino uptime field can contain leading spaces
+(`[%6u]`), including `[ 99999]` just before `[100000]`.
+
 `[SUBSYSTEM] error subsystem=sd` remains a single `subsystem_event` with
 its own line number and existing severity. Only these events count toward
 `sd_diagnostics.errors`. Several command warnings can precede one failure.

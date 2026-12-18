@@ -9,6 +9,8 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from typing import Any, Protocol
 
+from serial import SerialException
+
 from altruist_tester.artifacts import RunArtifacts, format_timestamp, utc_now
 from altruist_tester.identity import parse_identity_from_serial_line
 from altruist_tester.parsers.boot_events import BootEvent, parse_boot_event
@@ -286,6 +288,7 @@ class SerialLogStats:
     serial_device_ids: tuple[str, ...] = ()
     sensor_observations: dict[str, object] = field(default_factory=dict)
     sd_diagnostics: dict[str, object] = field(default_factory=dict)
+    read_error: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -676,9 +679,17 @@ def capture_raw_serial(
             )
         )
 
+    read_error = None
     with artifacts.serial_log.open("ab") as raw_log, artifacts.capture_jsonl():
         while (now := clock()) < deadline:
-            chunk = serial_port.readline(MAX_SERIAL_LINE_BYTES + 1)
+            try:
+                chunk = serial_port.readline(MAX_SERIAL_LINE_BYTES + 1)
+            except SerialException as exc:
+                if not artifacts.mode:
+                    raise
+                # Preserve observed failures for the interrupted slot.
+                read_error = str(exc)
+                break
             now = clock()
             if not chunk:
                 emit_progress(now)
@@ -745,6 +756,8 @@ def capture_raw_serial(
                     build_event_records,
                     build_events_summary,
                 )
+                if artifacts.mode and build_event.profile not in (None, "debug"):
+                    break
 
             subsystem_event = parse_subsystem_event(decoded_line)
             if subsystem_event is not None:
@@ -879,9 +892,11 @@ def capture_raw_serial(
                 structured_events_count += 1
             emit_progress(now)
 
-    emit_progress(clock(), complete=True)
+    if read_error is None and now >= deadline:
+        emit_progress(clock(), complete=True)
 
     return SerialLogStats(
+        read_error=read_error,
         lines_read=lines_read,
         bytes_read=bytes_read,
         capture_started_at=capture_started_at,

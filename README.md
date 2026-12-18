@@ -106,6 +106,72 @@ For a 24-hour Raspberry Pi burn-in run, use the operational
 checklist in [docs/raspberry-pi-24h-runbook.md](docs/raspberry-pi-24h-runbook.md).
 It covers serial-port selection, `tmux`, live checks, and post-run inspection.
 
+## Acceptance modes
+
+Choose the device profile separately from the capture stage. Modes are opt-in.
+A duration alone runs the technical checks without an operator decision.
+
+| Mode | Default | Allowed duration | Purpose |
+| --- | --- | --- | --- |
+| `quick` | 15m | 10–15 min | Screen an assembly or repair. Follow with production |
+| `production` | 90m | 60–90 min | Check each unit before final preparation |
+| `soak` | 24h | 24–72 h | Check stability of selected units |
+
+```bash
+uv run altruist-tester run --mode quick --port /dev/ttyACM0 \
+  --device-model urban --expected-mac 01:02:03:04:05:06 \
+  --config configs/urban.example.toml
+```
+
+Replace the example MAC and port. Use the actual model, a matching USB MAC
+and an explicit profile with all standard sensor presets and UART v2 settings.
+Insight requires gas enabled. Modes keep the configured intervals, error budgets
+and evidence requirements. A short capture may have too few fresh readings to
+establish cadence. The activity profiles can demonstrate gas or microphone
+activity but cannot pass full measurement acceptance. Using a full profile on
+firmware that reports only probes causes a technical FAIL. The operator sees
+HOLD for the unsupported channel unless there is independent failure evidence.
+
+Use `batch-generate --mode production` to write the stage into a new TOML,
+or set `mode = "production"` under `[batch]`. Each slot requires a model,
+profile and expected MAC. Without a duration the mode supplies its default.
+`batch --config FILE --mode MODE` accepts a compatible duration in FILE and
+rejects a conflicting mode. Use `--dry-run` before connecting a batch.
+Explicit port lists lack the required identity information.
+
+To repeat a single slot use `batch --config FILE --previous-batch DIR
+--retry-slot SLOT`. Use the same mode, duration, slot, model and MAC.
+The current config supplies the port and profile. A new complete capture starts
+in a separate directory. Its batch report and summary link to the previous
+batch via `previous_batch`. Earlier decisions remain open for review.
+
+Read the technical verdict and the operator decision together. The original
+findings and exit codes remain in effect. A transport problem can produce
+technical FAIL with a request to repeat that slot. A WARN can still block it.
+
+| Decision | Operator action |
+| --- | --- |
+| PASS | The capture stage passed. Complete any remaining stages and final release checks |
+| RETEST | Resolve missing evidence or interrupted capture, then start a fresh run for this unit |
+| HOLD | Check identity, firmware, limited coverage or unresolved warnings before proceeding |
+| FAIL | Isolate the device and investigate a confirmed failed criterion. Preserve the evidence |
+
+A conflicting identity takes precedence over attributing a fault to a unit.
+Independent evidence such as panic, repeated sensor read failures or SD errors
+survives UART damage. An interrupted read returns 2, retains confirmed findings
+and reports no full-window verdict. A received non-debug BUILD stops the slot
+early in acceptance modes. No warning currently authorizes automatic acceptance.
+A mode never authorizes shipment or clears an earlier failure. Check the final
+release image, retained settings, required controls, connectivity and, where
+applicable, actual SD contents separately.
+
+Run and batch summaries record `mode`. Final per-device `acceptance` contains
+`mode`, `decision`, `reason`, `action` and `shipment_authorized` (always false).
+The text report shows coverage and fresh cadence counts before detailed evidence.
+The batch adds `acceptance_counts` separately from technical verdict counts.
+Configuration errors before artifact creation return 2 without a device result.
+See the [stand procedure](docs/raspberry-pi-24h-runbook.md#acceptance-on-the-stand).
+
 ## Device Profiles
 
 Use a profile when testing a known Altruist build. Profiles define expected

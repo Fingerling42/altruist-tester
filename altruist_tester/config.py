@@ -16,6 +16,7 @@ from altruist_tester.rules.defaults import (
     DEFAULT_SENSOR_RANGES,
     SensorRange,
 )
+from altruist_tester.rules.presence import canonical_sensor_name
 from altruist_tester.rules.uploads import UploadChannelConfig, UploadMode
 from altruist_tester.sensor_contract import METRICS, SETTINGS, validate_settings
 
@@ -53,6 +54,8 @@ class BatchConfig:
     wait_port_timeout_input: str = "2m"
     wait_port_timeout_seconds: int | None = 120
     devices: tuple[BatchDeviceConfig, ...] = ()
+    mode: str | None = None
+    previous_batch: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,6 +217,50 @@ def _duration_input(value: object, name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ConfigError(f"{name} must be a duration string or seconds")
     return value.strip()
+
+
+# Modes set a capture window. They never lower the profile's evidence limits.
+ACCEPTANCE_WINDOWS = {
+    "quick": ("15m", 600, 900),
+    "production": ("90m", 3600, 5400),
+    "soak": ("24h", 86400, 259200),
+}
+
+
+def capture_window(mode: str | None, duration: str | None) -> tuple[str, int]:
+    if mode is not None:
+        if not isinstance(mode, str) or mode not in ACCEPTANCE_WINDOWS:
+            raise ConfigError("mode must be quick, production or soak")
+        default, minimum, maximum = ACCEPTANCE_WINDOWS[mode]
+        if duration is None:
+            duration = default
+    if duration is None:
+        raise ConfigError("Specify --duration or --mode")
+    try:
+        seconds = parse_duration_seconds(duration)
+    except DurationParseError as exc:
+        raise ConfigError(str(exc)) from exc
+    if mode is not None and not minimum <= seconds <= maximum:
+        raise ConfigError(f"{mode} requires {minimum} to {maximum} seconds")
+    return duration, seconds
+
+
+def validate_acceptance_profile(model: str | None, profile: TesterConfig) -> None:
+    if model not in BATCH_DEVICE_MODELS:
+        raise ConfigError("Acceptance requires an explicit device model")
+    settings = profile.observation_settings
+    required = (
+        {"BME280", "SDS", "ICS43434"} if model == "urban" else {"SCD4x", "BME680"}
+    )
+    presets = {canonical_sensor_name(s) for s in profile.expected_sensors}
+    if not required <= settings.keys() or not all(
+        canonical_sensor_name(sensor) in presets for sensor in required
+    ):
+        raise ConfigError(
+            f"Expected {model} settings and presets for {sorted(required)}"
+        )
+    if model == "insight" and not settings["BME680"]["gas_enabled"]:
+        raise ConfigError("Standard Insight acceptance requires gas_enabled = true")
 
 
 def _path_value(
@@ -433,6 +480,13 @@ def validate_batch_config(config: BatchConfig) -> None:
                 f"{name}.config is required because no batch.device_config is set"
             )
 
+        if config.mode is not None:
+            if not device.expected_mac:
+                raise ConfigError(f"{name}.expected_mac is required for acceptance")
+            validate_acceptance_profile(
+                device.model, load_tester_config(device.effective_config)
+            )
+
     _validate_unique_batch_values(
         tuple((device.slot, device.slot) for device in config.devices),
         name="slot",
@@ -467,7 +521,7 @@ def validate_batch_config(config: BatchConfig) -> None:
             )
 
 
-def load_batch_config(path: Path) -> BatchConfig:
+def load_batch_config(path: Path, *, mode: str | None = None) -> BatchConfig:
     """Load a USB batch TOML configuration.
 
     :param path: Path to a batch TOML file.
@@ -480,11 +534,15 @@ def load_batch_config(path: Path) -> BatchConfig:
     data = _load_toml(path)
     base_dir = path.parent
     batch = _require_mapping(data.get("batch"), "batch")
-    duration_input = _duration_input(batch.get("duration"), "batch.duration")
-    duration_seconds = _duration_value(
-        batch.get("duration"),
-        "batch.duration",
-        0,
+    if "mode" in batch:
+        if mode is not None and batch["mode"] != mode:
+            raise ConfigError("--mode conflicts with batch.mode")
+        mode = batch["mode"]
+    duration_input, duration_seconds = capture_window(
+        mode,
+        _duration_input(batch.get("duration"), "batch.duration")
+        if "duration" in batch or mode is None
+        else None,
     )
     default_config = _path_value(
         batch.get("device_config"),
@@ -498,6 +556,7 @@ def load_batch_config(path: Path) -> BatchConfig:
         raise ConfigError("devices must contain at least one device")
 
     config = BatchConfig(
+        mode=mode,
         duration_input=duration_input,
         duration_seconds=duration_seconds,
         baud=_int_value(batch.get("baud"), "batch.baud", 115200),

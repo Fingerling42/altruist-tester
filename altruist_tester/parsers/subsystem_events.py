@@ -43,7 +43,7 @@ def parse_sd_diagnostic(line: str) -> dict[str, str | int] | None:
 
     if "[sd_diskio.cpp:" in line:
         if match := re.fullmatch(
-            r"\[[0-9]+\]\[W\]\[sd_diskio\.cpp:[0-9]+\] sdCommand\(\): "
+            r"\[ {0,5}[0-9]+\]\[W\]\[sd_diskio\.cpp:[0-9]+\] sdCommand\(\): "
             r"(crc error|token error \[[0-9]+\] 0x[0-9a-fA-F]{1,2})",
             line,
         ):

@@ -1,7 +1,30 @@
 from altruist_tester.parsers.subsystem_events import (
     SubsystemEvent,
+    parse_sd_diagnostic,
     parse_subsystem_event,
 )
+
+
+def test_sd_command_handles_right_aligned_arduino_uptime():
+    for ms in (0, 5, 99999, 100000, 1000000):
+        for message, reason in (
+            ("crc error", "crc"),
+            ("token error [13] 0x31", "token"),
+        ):
+            line = f"[{ms:6d}][W][sd_diskio.cpp:181] sdCommand(): {message}"
+            assert parse_sd_diagnostic(line) == {
+                "action": "command_error",
+                "reason": reason,
+            }
+            assert parse_sd_diagnostic("prefix " + line) is None
+            assert parse_sd_diagnostic(line + " extra") is None
+    for invalid in ("", "      ", "-1", "1 2", "\t1", "      1"):
+        assert (
+            parse_sd_diagnostic(
+                f"[{invalid}][W][sd_diskio.cpp:181] sdCommand(): crc error"
+            )
+            is None
+        )
 
 
 def test_parse_subsystem_error_event():

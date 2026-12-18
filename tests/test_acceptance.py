@@ -1,0 +1,421 @@
+import json
+from pathlib import Path
+
+import pytest
+import serial
+from typer.testing import CliRunner
+
+from altruist_tester.acceptance import assess_capture
+from altruist_tester.cli import app
+from altruist_tester.config import ConfigError, capture_window, load_batch_config
+from altruist_tester.ports import SerialPortInfo
+from tests.cli_helpers import (
+    patch_batch_worker_processes,
+    worker_arg,
+)
+
+MAC = "010203040506"
+PROFILE = Path("configs/urban-activity.example.toml").resolve()
+
+
+@pytest.mark.parametrize(
+    "mode,default,low,high",
+    [
+        ("quick", 900, 600, 900),
+        ("production", 5400, 3600, 5400),
+        ("soak", 86400, 86400, 259200),
+    ],
+)
+def test_capture_window(mode, default, low, high):
+    assert capture_window(mode, None)[1] == default
+    for value in (low, high):
+        assert capture_window(mode, str(value))[1] == value
+    for value in (low - 1, high + 1):
+        with pytest.raises(ConfigError):
+            capture_window(mode, str(value))
+
+
+def capture(*findings):
+    return dict(
+        device_identity={"usb_device_id": MAC, "serial_log_device_ids": [MAC]},
+        firmware_build={
+            "last_build_event": {
+                "model": "urban",
+                "profile": "debug",
+                "commit": "abcdef0",
+            }
+        },
+        serial_lines_read=50,
+        sensor_observations={
+            "selected": True,
+            "sensors": [{"model": "urban", "device_id": MAC}],
+        },
+        findings=[dict(severity=s, rule=r, code=c) for s, r, c in findings],
+        verdict="FAIL"
+        if any(f[0] == "fail" for f in findings)
+        else "WARN"
+        if findings
+        else "PASS_CANDIDATE",
+    )
+
+
+DAMAGE = ("fail", "sensor_observations", "SENSOR_OBSERVATION_INVALID_JSON")
+BUDGET = ("fail", "sensor_observations", "SENSOR_ERROR_BUDGET")
+CADENCE = ("fail", "sensor_cadence", "SENSOR_CADENCE_BME280_TEMPERATURE_FAIL")
+
+
+@pytest.mark.parametrize(
+    "findings,expected",
+    [
+        ([], "PASS"),
+        ([DAMAGE, CADENCE], "RETEST"),
+        ([DAMAGE, BUDGET, CADENCE], "FAIL"),
+        ([DAMAGE, ("fail", "keyword_alerts", "PANIC")], "FAIL"),
+        ([("fail", "sensor_observations", "SENSOR_OBSERVATION_REBOOT")], "FAIL"),
+        ([("fail", "subsystem_health", "SUBSYSTEM_SD_MOUNT_FAILED_FAIL")], "FAIL"),
+        ([CADENCE], "FAIL"),
+        ([("warn", "sensor_cadence", "SENSOR_CADENCE_SCD4X_CO2_WARN")], "RETEST"),
+        ([("warn", "unknown", "NEW_RULE")], "HOLD"),
+        ([("fail", "upload_health", "UPLOAD_NOT_OBSERVED")], "HOLD"),
+    ],
+)
+def test_action_keeps_technical_evidence(findings, expected):
+    details = capture(*findings)
+    original = json.dumps(details)
+    result = assess_capture("production", "urban", MAC, details)
+    assert result["decision"] == expected
+    assert result["shipment_authorized"] is False
+    assert json.dumps(details) == original
+
+
+@pytest.mark.parametrize("mode", ["quick", "production", "soak"])
+def test_mode_never_approves_shipment_or_incomplete_activity(mode):
+    details = capture()
+    assert not assess_capture(mode, "urban", MAC, details)["shipment_authorized"]
+    details["sensor_observations"]["activity_only"] = ["ICS43434.main"]
+    assert assess_capture(mode, "urban", MAC, details)["decision"] == "HOLD"
+    details["sensor_observations"]["missed_snapshots"] = 1
+    assert assess_capture(mode, "urban", MAC, details)["decision"] == "RETEST"
+
+
+@pytest.mark.parametrize(
+    "model,dependent,independent",
+    [
+        ("urban", ("SENSOR_NOISE_RATE", "SENSOR_NOISE_GAP"), CADENCE),
+        (
+            "insight",
+            (
+                "SENSOR_CADENCE_BME680_GAS_RESISTANCE_FAIL",
+                "SENSOR_CADENCE_BME680_VOC_PPB_FAIL",
+            ),
+            ("fail", "sensor_cadence", "SENSOR_CADENCE_BME680_TEMPERATURE_FAIL"),
+        ),
+    ],
+)
+def test_probe_only_build_cannot_prove_measurement_failure(
+    model, dependent, independent
+):
+    mismatch = ("fail", "sensor_observations", "SENSOR_ACTIVITY_ONLY_NOT_ENABLED")
+    rule = "sensor_observations" if model == "urban" else "sensor_cadence"
+    details = capture(
+        ("fail", "sensor_presence", "SENSOR_PRESENCE_FAIL"),
+        *(("fail", rule, code) for code in dependent),
+        mismatch,
+    )
+    details["firmware_build"]["last_build_event"]["model"] = model
+    details["sensor_observations"]["sensors"][0]["model"] = model
+    result = assess_capture("production", model, MAC, details)
+    assert (result["decision"], result["reason"]) == ("HOLD", mismatch[2])
+    assert details["verdict"] == "FAIL"
+    details["findings"].append(
+        dict(zip(("severity", "rule", "code"), independent, strict=True))
+    )
+    assert assess_capture("production", model, MAC, details)["reason"] == independent[2]
+
+
+def test_display_timeout_needs_visual_check_even_on_activity_profile():
+    code = "SUBSYSTEM_DISPLAY_EPD_STUCK_WARN"
+    details = capture(("warn", "subsystem_health", code))
+    details["sensor_observations"]["activity_only"] = ["BME680.gas"]
+    details["sensor_observations"]["sensors"][0]["model"] = "insight"
+    details["firmware_build"]["last_build_event"]["model"] = "insight"
+    result = assess_capture("quick", "insight", MAC, details)
+    assert (result["decision"], result["reason"]) == ("HOLD", code)
+    assert "display" in result["action"]
+
+
+def test_sd_command_warning_needs_review_even_after_csv_write():
+    details = capture()
+    details["sd_diagnostics"] = {"command_errors": 1, "csv_writes": 1}
+    assert assess_capture("production", "urban", MAC, details)["decision"] == "HOLD"
+
+
+def test_binding_and_late_build():
+    details = capture()
+    assert (
+        assess_capture("production", "urban", "FFFFFFFFFFFF", details)["decision"]
+        == "HOLD"
+    )
+    assert assess_capture("production", "insight", MAC, details)["decision"] == "HOLD"
+    build = details["firmware_build"].pop("last_build_event")
+    assert assess_capture("production", "urban", MAC, details)["decision"] == "HOLD"
+    details["firmware_build"]["last_build_event"] = build
+    assert assess_capture("production", "urban", MAC, details)["decision"] == "PASS"
+    details["sensor_observations"]["sensors"][0]["model"] = "insight"
+    assert assess_capture("production", "urban", MAC, details)["decision"] == "HOLD"
+
+
+def test_mode_requires_complete_preflight(tmp_path):
+    p = tmp_path / "batch.toml"
+    base = f"""[batch]
+mode = "quick"
+[[devices]]
+slot = "test"
+port = "/dev/test"
+config = "{PROFILE}"
+model = "urban"
+expected_mac = "{MAC}"
+"""
+    p.write_text(base)
+    assert load_batch_config(p).duration_seconds == 900
+    with pytest.raises(ConfigError, match="conflicts"):
+        load_batch_config(p, mode="production")
+    for invalid in [
+        base.split("expected_mac")[0],
+        base.replace('"urban"', '"insight"'),
+        base.replace('"quick"', '"foo"'),
+        base.replace('"quick"', "[1]"),
+    ]:
+        p.write_text(invalid)
+        with pytest.raises(ConfigError):
+            load_batch_config(p)
+
+
+@pytest.mark.parametrize(
+    "case,action",
+    [
+        ("release", "HOLD"),
+        ("wrong_usb", "HOLD"),
+        ("disconnect", "RETEST"),
+        ("panic", "FAIL"),
+        ("mismatch", "HOLD"),
+    ],
+)
+def test_run_errors_preserve_exit_and_give_action(monkeypatch, tmp_path, case, action):
+    port = tmp_path / "ttyACM0"
+    port.touch()
+    output = tmp_path / "runs"
+    info = SerialPortInfo(
+        device=str(port), serial_number=MAC if case != "wrong_usb" else "112233445566"
+    )
+    monkeypatch.setattr("altruist_tester.cli.list_serial_ports", lambda: [info])
+    build = (
+        b"[BUILD] profile=release model=urban\n"
+        if case == "release"
+        else b"[BUILD] profile=debug model=insight\n"
+        if case == "mismatch"
+        else b"[BUILD] profile=debug model=urban\n"
+    )
+    lines = [build]
+    if case in {"panic", "mismatch"}:
+        lines.append(b"Kernel panic\n")
+    stream = iter(lines)
+
+    class Reader:
+        def __init__(self, *args, **kwargs):
+            assert case != "wrong_usb"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def readline(self, size):
+            line = next(stream, None)
+            if line is None:
+                assert case != "release", "release should stop at BUILD"
+                raise serial.SerialException("test disconnect")
+            return line
+
+    monkeypatch.setattr("altruist_tester.cli.serial.Serial", Reader)
+    result = CliRunner().invoke(
+        app,
+        [
+            "run",
+            "--port",
+            str(port),
+            "--mode",
+            "quick",
+            "--expected-mac",
+            MAC,
+            "--device-model",
+            "urban",
+            "--config",
+            str(PROFILE),
+            "--output-dir",
+            str(output),
+        ],
+    )
+    assert result.exit_code == 2, result.output
+    run = next(output.iterdir())
+    summary = json.loads((run / "summary.json").read_text())
+    assert summary["acceptance"]["decision"] == action
+    assert "verdict" not in summary
+    if case != "wrong_usb":
+        assert (run / "serial.log").read_bytes() == b"".join(lines)
+    if case in {"panic", "disconnect", "mismatch"}:
+        assert summary["capture_interrupted"]
+        assert [f["code"] for f in summary["findings"]] == (
+            [] if case == "disconnect" else ["PANIC"]
+        )
+    if case == "panic":
+        assert summary["acceptance"]["reason"] == "PANIC"
+    assert summary["mode"] == "quick" and summary["duration_sec"] == 900
+    assert action in result.output and action in (run / "report.txt").read_text()
+
+
+def test_mode_from_generator_to_batch_worker_and_report(monkeypatch, tmp_path):
+    config = tmp_path / "batch.toml"
+    output = tmp_path / "runs"
+    port = "/dev/ttyACM0"
+    monkeypatch.setattr(
+        "altruist_tester.cli.list_serial_ports",
+        lambda: [SerialPortInfo(device=port, serial_number=MAC)],
+    )
+    runner = CliRunner()
+    result = runner.invoke(
+        app,
+        [
+            "batch-generate",
+            "--output",
+            str(config),
+            "--output-dir",
+            str(output),
+            "--mode",
+            "production",
+            "--urban-mac",
+            MAC,
+            "--urban-profile",
+            str(PROFILE),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    cfg = load_batch_config(config)
+    assert cfg.mode == "production" and cfg.duration_seconds == 5400
+    started = []
+    details = capture(DAMAGE)
+    details["acceptance"] = assess_capture("production", "urban", MAC, details)
+    patch_batch_worker_processes(
+        monkeypatch,
+        started=started,
+        returncodes_by_port={port: 1},
+        summaries_by_port={port: details},
+    )
+    result = runner.invoke(app, ["batch", "--config", str(config)])
+    assert result.exit_code == 1, result.output
+    assert worker_arg(started[0].args, "--mode") == "production"
+    batch = next(output.iterdir())
+    summary = json.loads((batch / "batch_summary.json").read_text())
+    assert summary["mode"] == "production" and summary["verdict"] == "FAIL"
+    assert summary["devices"][0]["acceptance"] == details["acceptance"]
+    assert summary["acceptance_counts"] == {"RETEST": 1}
+    assert (
+        "RETEST" in result.output
+        and "RETEST" in (batch / "batch_report.txt").read_text()
+    )
+
+
+def test_repeat_runs_one_fresh_slot_and_preserves_prior_report(tmp_path, monkeypatch):
+    cfg = tmp_path / "pair.toml"
+    output = tmp_path / "runs"
+    cfg.write_text(f"""[batch]
+mode = "quick"
+duration = "10m"
+output_dir = "{output}"
+[[devices]]
+slot = "left"
+port = "/dev/left"
+expected_mac = "{MAC}"
+model = "urban"
+config = "{PROFILE}"
+[[devices]]
+slot = "right"
+port = "/dev/right"
+expected_mac = "010203040507"
+model = "urban"
+config = "{PROFILE}"
+""")
+    started = []
+    healthy = capture()
+    healthy["status"] = "completed"
+    healthy["device_identity"]["device_id"] = MAC
+    healthy["acceptance"] = assess_capture("quick", "urban", MAC, healthy)
+    patch_batch_worker_processes(
+        monkeypatch,
+        started=started,
+        summaries_by_port={"/dev/left": healthy},
+        start_failures_by_port={"/dev/right": "not available"},
+    )
+    runner = CliRunner()
+    command = ["batch", "--config", str(cfg)]
+    assert runner.invoke(app, command).exit_code == 2
+    batch = next(output.iterdir())
+    before = (batch / "batch_summary.json").read_bytes()
+    assert json.loads(before)["acceptance_counts"] == {"PASS": 1, "RETEST": 1}
+    started.clear()
+    link = ["--previous-batch", str(batch)]
+    slot = ["--retry-slot", "right"]
+    for flags in (link, slot, link + ["--retry-slot", "other"]):
+        assert runner.invoke(app, command + flags).exit_code == 2
+    args = command + link + slot
+    original = cfg.read_text()
+    for old, new in (("010203040507", "010203040508"), ("10m", "11m")):
+        cfg.write_text(original.replace(old, new))
+        assert runner.invoke(app, args).exit_code == 2
+    cfg.write_text(original)
+    monkeypatch.setattr("altruist_tester.cli.list_serial_ports", lambda: [])
+    preview = runner.invoke(app, args + ["--dry-run"])
+    assert preview.exit_code == 0 and "/dev/left" not in preview.output
+    assert not started and list(output.iterdir()) == [batch]
+    patch_batch_worker_processes(
+        monkeypatch,
+        started=started,
+        summaries_by_port={"/dev/right": {"acceptance": {}}},
+        returncodes_by_port={"/dev/right": 2},
+    )
+    result = runner.invoke(app, args)
+    assert result.exit_code == 2 and len(started) == 1
+    assert worker_arg(started[0].args, "--port") == "/dev/right"
+    assert worker_arg(started[0].args, "--duration") == "10m"
+    (retry,) = set(output.iterdir()) - {batch}
+    summary = json.loads((retry / "batch_summary.json").read_bytes())
+    assert summary["previous_batch"] == str(batch)
+    assert summary["acceptance_counts"] == {"RETEST": 1}
+    assert str(batch) in (retry / "batch_report.txt").read_text()
+    assert (batch / "batch_summary.json").read_bytes() == before
+
+
+def test_interrupted_batch_lists_unstarted_slots(tmp_path, monkeypatch):
+    cfg = tmp_path / "batch.toml"
+    output = tmp_path / "runs"
+    cfg.write_text(f"""[batch]
+mode = "quick"
+output_dir = "{output}"
+[[devices]]
+slot = "left"
+port = "/dev/left"
+expected_mac = "{MAC}"
+model = "urban"
+config = "{PROFILE}"
+""")
+
+    def interrupt(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("altruist_tester.cli._start_batch_worker", interrupt)
+    result = CliRunner().invoke(app, ["batch", "--config", str(cfg)])
+    assert result.exit_code == 130
+    summary = json.loads(next(output.glob("*/batch_summary.json")).read_bytes())
+    assert summary["devices"][0]["slot"] == "left"
+    assert summary["acceptance_counts"] == {"RETEST": 1}
