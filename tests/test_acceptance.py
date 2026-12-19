@@ -504,6 +504,54 @@ def test_run_errors_preserve_exit_and_give_action(monkeypatch, tmp_path, case, a
     assert action in result.output and action in (run / "report.txt").read_text()
 
 
+@pytest.mark.parametrize("wait", [False, True])
+def test_missing_named_port_keeps_attempt_without_guessing_mac(
+    tmp_path, monkeypatch, wait
+):
+    clock = [0.0]
+    monkeypatch.setattr("altruist_tester.cli.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        "altruist_tester.cli.time.sleep", lambda s: clock.__setitem__(0, clock[0] + s)
+    )
+    monkeypatch.setattr("altruist_tester.cli.list_serial_ports", lambda: [])
+    output = tmp_path / "runs"
+    args = [
+        "run",
+        "--port",
+        str(tmp_path / f"usb-{MAC}-if00"),
+        "--mode",
+        "quick",
+        "--expected-mac",
+        MAC,
+        "--device-model",
+        "urban",
+        "--config",
+        str(PROFILE),
+        "--output-dir",
+        str(output),
+    ]
+    if wait:
+        args.extend(["--wait-port", "--wait-port-timeout", "1s"])
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 2, result.output
+    run = next(output.iterdir())
+    summary = json.loads((run / "summary.json").read_text())
+    assert summary["expected_mac"] == MAC and summary["status"] == "failed"
+    assert summary["device_identity"]["device_id"] is None
+    assert summary["acceptance"]["reason"] == "missing_serial_port"
+    assert "verdict" not in summary and not (run / "serial.log").read_bytes()
+    assert ("did not appear" in summary["message"]) == wait
+    assert result.output.count("did not appear") == int(wait)
+    history = CliRunner().invoke(
+        app, ["history", "--runs-dir", str(output), "--mac", MAC]
+    )
+    assert history.exit_code == 0
+    assert (
+        "RETEST [missing_serial_port]" in history.output
+        and "ID unconfirmed" in history.output
+    )
+
+
 @pytest.mark.parametrize("severity", ["fail", "warn"])
 @pytest.mark.parametrize("channel", ["connectivity", "datalog", "both"])
 def test_upload_hold_identifies_affected_channels_without_echoing_responses(

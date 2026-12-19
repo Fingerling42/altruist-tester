@@ -170,8 +170,10 @@ uv run altruist-tester batch --config pair.toml --wait-port
    A release build cannot supply the required measurements.
 4. Read the action for each slot in `batch_report.txt`. For RETEST check
    the cable, power and port, then run that slot alone with the same mode,
-   MAC, model and profile. Preserve both directories. Escalate recurring
-   gaps across units before blaming a sensor. Keep HOLD and FAIL units
+   MAC, model and profile. A `missing_serial_port` result includes a timed-out
+   wait for a named port. Check enumeration and the configured path before
+   repeating. No sensor verdict is available. Preserve both directories.
+   Escalate recurring gaps across units before blaming a sensor. Keep HOLD and FAIL units
    separate until reviewed. If a slot shows ERROR despite a worker exit of
    0, inspect `summary_error`, free disk space and the worker logs. Preserve
    the incomplete run, resolve any conflicting ID and repeat the slot.

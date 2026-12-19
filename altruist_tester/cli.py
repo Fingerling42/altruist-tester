@@ -56,7 +56,11 @@ from altruist_tester.config import (
 )
 from altruist_tester.duration import DurationParseError, parse_duration_seconds
 from altruist_tester.history import build_commit, quality_lines, read_attempts
-from altruist_tester.identity import detect_device_identity, normalize_device_id
+from altruist_tester.identity import (
+    DeviceIdentity,
+    detect_device_identity,
+    normalize_device_id,
+)
 from altruist_tester.ports import SerialPortInfo, list_serial_ports
 from altruist_tester.progress import read_worker_status, write_worker_status
 from altruist_tester.rules.engine import (
@@ -1457,6 +1461,12 @@ def _resolve_run_port(port: Path | None, auto: bool) -> Path:
     raise typer.Exit(code=2)
 
 
+class PortWaitTimeout(typer.Exit):
+    def __init__(self, message: str):
+        super().__init__(code=2)
+        self.message = message
+
+
 def _wait_for_explicit_port(
     port: Path,
     *,
@@ -1502,8 +1512,7 @@ def _wait_for_explicit_port(
         f"Serial port did not appear within {_format_elapsed(timeout_seconds)}: {port}"
     )
     write_worker_status(status_file, "ERROR", message=message)
-    typer.secho(message, fg=typer.colors.RED, err=True)
-    raise typer.Exit(code=2)
+    raise PortWaitTimeout(message)
 
 
 def _wait_for_auto_port(
@@ -2211,6 +2220,7 @@ def run(
     except UnknownExpectedSensorError as exc:
         raise typer.BadParameter(str(exc), param_hint="--expect-sensor") from exc
 
+    missing_port = None
     try:
         resolved_port = _resolve_or_wait_for_run_port(
             port,
@@ -2219,14 +2229,24 @@ def run(
             wait_port_timeout_seconds=wait_port_timeout_seconds,
             status_file=status_file,
         )
+    except PortWaitTimeout as exc:
+        if not mode or port is None:
+            typer.secho(exc.message, fg=typer.colors.RED, err=True)
+            raise
+        resolved_port = port
+        missing_port = exc.message
     except typer.BadParameter as exc:
         raise typer.BadParameter(str(exc), param_hint="--port") from exc
 
     # Create run artifacts only after static CLI/config validation; from this
     # point on, hardware failures are part of the run record.
-    device_identity = detect_device_identity(
-        resolved_port,
-        port_infos=list_serial_ports(),
+    if not missing_port and not resolved_port.exists():
+        missing_port = f"Serial port does not exist: {resolved_port}"
+    # A configured by-id filename can contain a MAC even with the cable unplugged.
+    device_identity = (
+        DeviceIdentity(port=str(resolved_port))
+        if missing_port
+        else detect_device_identity(resolved_port, port_infos=list_serial_ports())
     )
     artifacts = create_run_artifacts(
         output_dir,
@@ -2279,10 +2299,8 @@ def run(
         typer.secho(message, fg=typer.colors.RED, err=True)
         raise typer.Exit(code=2)
 
-    if not resolved_port.exists():
-        fail_capture(
-            "missing_serial_port", f"Serial port does not exist: {resolved_port}"
-        )
+    if missing_port:
+        fail_capture("missing_serial_port", missing_port)
 
     def verify_expected_usb() -> None:
         if expected_mac is None:
