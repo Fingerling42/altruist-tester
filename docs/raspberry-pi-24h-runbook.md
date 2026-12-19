@@ -1,52 +1,30 @@
-# Raspberry Pi 24-hour Runbook
+# Altruist test stand runbook
 
-This runbook describes a 24-hour Altruist burn-in test on a
-Raspberry Pi or another Linux host.
+Use this procedure on a Raspberry Pi, LattePanda or another Linux host.
+Start in the tester checkout. The commands below assume Python 3.12 or
+newer and `uv`. Replace all example ports, MACs, paths and slot names.
 
-Use `_debug` firmware for USB sensor acceptance and diagnostic burn-in.
-Detailed sensor/protocol diagnostics and diagnostic SD files are debug-only.
-Release, including Testing/release, retains a bounded operational USB/web log
-with named Off / Errors only / Events modes, BUILD identity and an explicit
-status snapshot that preserves the mode. Release has no acceptance sensor JSON
-or periodic HEALTH. Mode changes are live; Save and restart persists the current
-mode and reboots. There is no separate numeric input. Debug exposes only modes
-allowed by its forced minimum (normally Detailed and Most detailed).
-
-USB acceptance checks the firmware contract after the complete capture, before
-sensor rules. A BUILD `profile=release` exits **2** (unsuitable configuration), with no sensor verdict.
-Debug with missing signals remains **FAIL / exit 1**. Missing
-BUILD does not imply release: normal strict rules and the existing missing-BUILD
-warning apply. Missing profile metadata also warns; unknown explicit profiles
-or conflicting BUILD identity fields exit 2. Stable/Testing never selects a
-profile. Late BUILD is used for this decision and retains the startup warning
-when normal rules run. Prepare debug firmware before a new acceptance capture;
-use the diagnostic procedures for release logging checks. Batch isolates workers,
-continues other slots, and exits 2 if any worker has a configuration/serial error
-(otherwise 1 for health FAIL, 0 without FAIL). A failed batch aggregate is an
-execution result; consult each slot's worker error before diagnosing hardware.
-
-Keep the exact commit, target, language, channel and profile with each capture.
-A successful debug run does not validate release firmware.
-
-The [maintained diagnostic procedures](diagnostic-procedures.md) provide safe
-summaries, explicit startup/cadence windows, bounded HTTP checks and durable
-per-attempt checkpoints. Raw startup logs may contain credentials; use safe
-extraction instead of printing matching configuration lines.
-If you attach to a running device, compare boot counters and uptime across
-the USB open. Record a USB reset separately from a power cycle.
+| Task | Start here |
+| --- | --- |
+| Prepare a stand | [Hardware](#hardware-setup) · [Host](#pi-setup) · [USB mapping](#find-the-device-port) |
+| Check a unit before sale | [Acceptance](#acceptance-on-the-stand) · [Unit record](unit-acceptance.md) |
+| Set up a longer test | [24-hour soak](#start-a-24-hour-run) · [Mixed batch](#start-a-multi-device-batch) |
+| Investigate a result | [Network](#checking-network-results) · [Peers](#comparing-units) · [SD](#investigate-an-sd-failure-on-insight) · [Measurements](#check-measurement-freshness-and-deduplication) |
+| Repeat an incident | [Sensor recovery](#repeating-a-recovered-sensor-cycle) · [Urban sound](#urban-sound-check) |
 
 ## Goals
 
-- Keep one assembled device powered over USB-C for 24 hours.
-- Capture raw UART logs for the whole run.
-- Verify expected sensor data, value ranges, flatlines, update cadence, runtime
-  counters, serial silence, and crash/error keywords.
-- Preserve artifacts that are easy to inspect over SSH after the run.
+Use a [named mode](../README.md#acceptance-modes) for a decision on each unit.
+Use duration alone for a technical capture. Both need a matching debug UART v2
+profile for sensor checks. Record the firmware commit, target, language,
+channel and profile. A debug PASS covers the capture only.
 
-Exact EPD maintenance messages do not trigger WATCHDOG alerts. Real watchdog
-and other runtime keyword failures produce FAIL/exit 1 in summary/report;
-see the [keyword contract](sensor-log-patterns.md#runtime-keyword-alerts).
-Keep serial.log for the original evidence.
+An explicit release or unknown BUILD profile stops a mode capture early
+with exit 2. A duration-only capture checks BUILD after recording. Missing
+BUILD or profile metadata leaves the strict sensor checks in effect. Missing
+HEALTH or measurements on debug can still cause technical FAIL. Use the
+[diagnostic procedures](diagnostic-procedures.md) for release logging.
+Keep raw logs private. They can contain credentials.
 
 ## Hardware Setup
 
@@ -69,9 +47,8 @@ Avoid unpowered hubs for overnight runs. Several ESP devices can draw enough
 current during boot, Wi-Fi activity, or reconnects to make an unpowered hub look
 like a flaky serial problem.
 
-Before starting a burn-in run, make sure the device is not in Wi-Fi AP/config
-portal mode. Current firmware may produce no useful serial logs while waiting
-for Wi-Fi provisioning, and the tester will correctly report serial silence.
+Before testing, verify Wi-Fi provisioning. An open port with no HEALTH or
+measurements is insufficient to identify AP mode or a hardware fault.
 
 ## Pi Setup
 
@@ -100,8 +77,8 @@ List detected ports:
 uv run altruist-tester ports
 ```
 
-For a one-device setup, `--auto` is acceptable. For a real 24-hour run, prefer a
-stable path from `/dev/serial/by-id` when available:
+For a single detected serial port, `--auto` can replace `--port PATH`.
+For a long run, prefer a stable path from `/dev/serial/by-id` when available:
 
 ```bash
 ls -l /dev/serial/by-id/
@@ -109,7 +86,7 @@ ls -l /dev/serial/by-id/
 
 Example:
 
-```bash
+```text
 /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_123456-if00
 ```
 
@@ -139,27 +116,38 @@ Prepare a [unit acceptance record](unit-acceptance.md) for each device.
 Record the physical revision, enclosure and fitted features before capture.
 
 1. Close serial consoles, including Web Serial tabs. Confirm each MAC with
-   `altruist-tester ports`. Assign the model from the label and select the
-   matching debug UART v2 profile. Check expected settings and prepare Wi-Fi.
+   `uv run altruist-tester ports`. Assign the model from the label and select the
+   matching debug UART v2 profile. Verify the effective sensor settings,
+   Wi-Fi and the [Map route and check mode](#configure-map-checks).
    For paired Urban dBA measurements select `urban.example.toml`.
    For firmware exposing only microphone or gas activity probes, substitute
    `urban-activity.example.toml` or `insight-activity.example.toml` as applicable.
-   Keep the measurement limitation open for final review.
+   A successful limited probe still leaves the unit on HOLD.
+   Use the full profile for a stage PASS.
 2. Select a [capture mode](../README.md#acceptance-modes). For `quick`, use
    the 16-minute default to allow for three slow readings after attachment.
    An explicit `batch.duration` overrides the default. Replace the example
    MACs. Use a new filename and inspect both mappings before starting.
+   Use one slot if you need a linked repeat for a single unit. For more
+   devices repeat the MAC options. If you move the generated file, check
+   its relative profile paths.
 
 ```bash
-uv run altruist-tester batch-generate --mode production --output pair.toml \
+mkdir -p runs/configs
+uv run altruist-tester batch-generate --mode production --output runs/configs/pair.toml \
   --urban-mac 01:02:03:04:05:06 --urban-profile configs/urban.example.toml \
   --insight-mac 01:02:03:04:05:07 --insight-profile configs/insight.example.toml
-uv run altruist-tester batch --config pair.toml --dry-run
-uv run altruist-tester batch --config pair.toml --wait-port
+uv run altruist-tester batch --config runs/configs/pair.toml --dry-run
 ```
 
-3. For production, disconnect power after the dry run and before the last
-   command. Wait for the workers to wait for ports, then power up each unit.
+3. Check the preview and resolve any MAC mismatch. **Disconnect power**
+   from the units before starting production. Run the command below and
+   wait for `WAIT_PORT` on each slot before powering up the corresponding unit.
+
+   ```bash
+   uv run altruist-tester batch --config runs/configs/pair.toml --wait-port
+   ```
+
    Check for one BOOT with `power_on_reset` (code 1), matching HEALTH and a
    stable or testing debug BUILD. The startup window also bounds the BOOT
    delay and the apparent prior uptime at capture start. Inspect `startup`
@@ -191,12 +179,13 @@ uv run altruist-tester batch --config pair.toml --wait-port
 5. For a single-slot repeat, substitute the previous batch directory and the
    exact slot name from its report. Keep the model, MAC and mode unchanged.
    Match the duration except for a [sensor recovery repeat](#repeating-a-recovered-sensor-cycle).
-   Confirm the current port and profile, then remove `--dry-run`.
+   Confirm the current port and profile. For production, power down the unit,
+   remove `--dry-run` and repeat step 3 for this slot.
    Review the linked reports together. Never combine partial windows.
 
 ```bash
-uv run altruist-tester batch --config pair.toml --previous-batch runs/batch_ID \
-  --retry-slot urban-010203040506 --dry-run
+uv run altruist-tester batch --config runs/configs/pair.toml \
+  --previous-batch runs/batch_ID --retry-slot urban-010203040506 --wait-port --dry-run
 ```
 
 6. Look up the full MAC from the label with
@@ -226,6 +215,54 @@ and wiring fixed during this comparison. If several MACs show RETEST on one
 path, check a known good device and cable there, then change one factor at
 a time. Compare the reasons before attributing a fault to a port. A missing
 path gives no evidence about the socket.
+
+History reads immediate child directories and skips nested workers and
+captures without a mode. First PASS uses the earliest recorded outcome per
+expected MAC within a model and mode. Conflicts and incomplete attempts
+count in the denominator. A linked repeat whose original is missing cannot
+count as first PASS. Planned slot minutes sum requested windows, including
+interrupted attempts. They do not measure elapsed time or shipment rates.
+
+## Configure Map checks
+
+Map health GET probes select a server and do not count as upload attempts or
+failures. `health_checks` and `health_check_reasons` preserve them separately
+in summaries and reports. A local error before the attempt is not a POST.
+See the [health-probe and upload classification](sensor-log-patterns.md#map-server-selection-and-upload-outcomes).
+
+In each device profile select the route enabled on the device. For example,
+to require a CPS HTTP acceptance, use the following section.
+
+```toml
+[uploads]
+route = "cps"
+mode = "required"
+```
+
+For JSON/CSV use `route = "legacy"`. One unambiguous Legacy POST attempt
+is sufficient, even if the request fails. RWS membership and subscription
+are unnecessary for this check. For CPS require one matching attempt and
+success with HTTP 200–208. Verify endpoint availability and authorization.
+If the service is offline and the check is optional, set `mode = "optional"`
+before the run. Missing evidence remains visible without blocking acceptance.
+With `required`, inspect the HOLD reason and retry after correcting the setup.
+With `disabled` only diagnostics remain.
+
+Replace any aggregate uploads settings and threshold tables in acceptance
+profiles. Check the route and mode per slot in `batch --dry-run` with an
+acceptance mode. Read the Map check line in each report, including slots
+with no observed uploads. Review `devices[].map_check` in the batch summary.
+
+C6 Map sending prefers protobuf. An empty custom protobuf URL uses a
+built-in endpoint. With both routes enabled, JSON is a fallback. A successful
+protobuf send skips legacy JSON and its `[PAYLOAD]` metadata.
+
+Legacy fallback cannot confirm CPS. A cloud `202` confirms HTTP acceptance.
+Map visibility and chain finalization require separate end-to-end checks.
+
+Aggregate `connectivity` and `datalog` thresholds are available only for
+technical captures without a mode. Keep them separate from `route` and `mode`.
+Do not mix the two formats in one profile.
 
 ## Checking network results
 
@@ -307,120 +344,66 @@ This comparison sets no rejection limits and makes no enclosure corrections.
 
 ## Start a 24-hour Run
 
-Create a dedicated artifact directory:
+For a 24-hour stability check, choose `soak`. Use the same full profiles
+and identity checks as for production. Before leaving the stand unattended,
+confirm evidence from a short run and check disk space. Choose a stable
+port from `/dev/serial/by-id/` or `/dev/serial/by-path/`.
 
 ```bash
-mkdir -p ~/altruist-runs
-```
-
-Start the run inside `tmux` so it survives SSH disconnects:
-
-```bash
+mkdir -p "$HOME/altruist-runs"
 tmux new -s altruist-24h
 ```
 
-Urban device:
+Run **one** of the following inside the session. Substitute the stable
+path for the example tty port and replace the MAC.
 
 ```bash
-uv run altruist-tester run \
-  --port /dev/serial/by-id/<device-id> \
-  --duration 24h \
-  --config configs/urban.example.toml \
-  --output-dir ~/altruist-runs
+uv run altruist-tester run --mode soak \
+  --port /dev/ttyACM0 --expected-mac 01:02:03:04:05:06 \
+  --device-model urban --config configs/urban.example.toml \
+  --output-dir "$HOME/altruist-runs"
 ```
-
-Insight device:
 
 ```bash
-uv run altruist-tester run \
-  --port /dev/serial/by-id/<device-id> \
-  --duration 24h \
-  --config configs/insight.example.toml \
-  --output-dir ~/altruist-runs
+uv run altruist-tester run --mode soak \
+  --port /dev/ttyACM1 --expected-mac 01:02:03:04:05:07 \
+  --device-model insight --config configs/insight.example.toml \
+  --output-dir "$HOME/altruist-runs"
 ```
 
-Map health GET probes select a server and do not count as upload attempts or
-failures. `health_checks` and `health_check_reasons` preserve them separately
-in summaries and reports. A local error before the attempt is not a POST.
-See the [health-probe and upload classification](sensor-log-patterns.md#map-server-selection-and-upload-outcomes).
-
-In each device profile select the route enabled on the device. For example,
-to require a CPS HTTP acceptance, use the following section.
-
-```toml
-[uploads]
-route = "cps"
-mode = "required"
-```
-
-For JSON/CSV use `route = "legacy"`. One unambiguous Legacy POST attempt
-is sufficient, even if the request fails. RWS membership and subscription
-are unnecessary for this check. For CPS require one matching attempt and
-success with HTTP 200–208. Verify endpoint availability and authorization.
-If the service is offline and the check is optional, set `mode = "optional"`
-before the run. Missing evidence remains visible without blocking acceptance.
-With `required`, inspect the HOLD reason and retry after correcting the setup.
-With `disabled` only diagnostics remain.
-
-Replace any aggregate uploads settings and threshold tables in acceptance
-profiles. Check the route and mode per slot in `batch --dry-run` with an
-acceptance mode. Read the Map check line in each report, including slots
-with no observed uploads. Review `devices[].map_check` in the batch summary.
-
-C6 Map sending prefers protobuf; an empty custom protobuf URL uses a
-built-in endpoint. Success skips legacy JSON and its `[PAYLOAD]` metadata;
-both Map toggles mean JSON fallback, not unconditional dual-send. Confirm
-debug sensor snapshots with `_observations` v2 and `[HEALTH]` during a preflight
-run before starting 24 hours, including Insight VOC/gas when applicable. BME680 and
-SCD4x have a minimum 300-second fetch interval; cover the configured interval
-with a margin; for example, allow at least 330 seconds for a 300-second interval.
-Datalog upload observations depend on configuration/encryption. Release
-intentionally lacks this debug UART contract and exits 2 when identified by
-BUILD. Debug with missing measurements fails acceptance (exit 1), regardless
-of upload success.
-
-Legacy fallback cannot confirm CPS. A cloud `202` confirms HTTP acceptance.
-Map visibility and chain finalization require separate end-to-end checks.
-C3 uses legacy uplink only.
-
-For observed Insight BME680 JSON, constant `voc_ppb`, `voc_index`, `voc_level`,
-and `voc_spikes_today` are allowed; do not provoke pollution to make them change.
-Default ranges require integer `voc_ppb` 0–10000, index 0–100, level 0–3, and
-daily count 0–65535. Bounds use the existing `sensor_ranges` configuration.
-`voc_ppb` (JSON unit `ppb`) is a relative MOS/ABC scale, not laboratory TVOC.
-Diagnostic procedures require all six VOC/gas fields, including `voc_ppb`.
-The ordinary Insight presence preset requires temperature, humidity and pressure.
-Level -1 gives WARN for unavailable VOC, including a
-transient occurrence; inspect raw evidence and gas resistance/baseline.
-Late UART capture cannot prove warmup completion or ABC readiness. The daily count may reset
-at the device's local midnight/time synchronization or survive a reboot;
-no monotonicity is required. Runtime reboot failures and gas diagnostic
-flatline/cadence checks still apply. These rules do not add readable release
-VOC samples; confirm the available measurement source during preflight.
+Add `--duration 48h` for the separate Insight VOC sample. A technical
+burn-in without a stage decision uses `--duration 24h` in place of
+`--mode soak`. When attaching to a running device, compare boot counters
+and uptime across the USB open. Record resets separately from power cycles.
 
 ## Start a Multi-device Batch
 
-The same CLI workflow works over SSH on other supported hosts and ordinary
-powered USB hubs. The host model and hub model are not configuration requirements.
-Keep device profiles on the host and generate each new batch there, without
-copying TOML device sections or transferring a new batch from another computer:
+For production, follow the [power-on sequence](#acceptance-on-the-stand).
+For an overnight batch, generate a `soak` file instead. This example uses
+three Urban and three Insight units. Use the actual labels and only include
+a model's profile when that model is present. To use the same six slots for
+production, generate a new file with `--mode production` and follow the
+power-on sequence after previewing it.
 
 ```bash
-uv run altruist-tester batch-generate --output batch.toml \
-  --output-dir /home/pi/altruist-runs --baud 115200 \
+mkdir -p runs/configs
+uv run altruist-tester batch-generate --mode soak --output runs/configs/soak.toml \
+  --output-dir "$HOME/altruist-runs" --baud 115200 \
   --urban-profile configs/urban.example.toml \
   --insight-profile configs/insight.example.toml \
-  --urban-mac 10:51:DB:01:0D:54 --urban-mac 10:51:DB:01:0D:55 \
-  --insight-mac 10:51:DB:01:0C:70 --insight-mac 10:51:DB:01:0C:71 \
-  --insight-mac 10:51:DB:01:0C:72 --insight-mac 10:51:DB:01:0C:73 \
-  --insight-mac 10:51:DB:01:0C:74 --insight-mac 10:51:DB:01:0C:75
+  --urban-mac 01:02:03:04:05:06 --urban-mac 01:02:03:04:05:08 \
+  --urban-mac 01:02:03:04:05:0A \
+  --insight-mac 01:02:03:04:05:07 --insight-mac 01:02:03:04:05:09 \
+  --insight-mac 01:02:03:04:05:0B
 ```
 
-Replace these sample MACs with the actual devices. For six Urban or three Insight,
-repeat only that model's MAC option and supply only that model's profile.
 Generation matches connected USB identities and rejects missing/ambiguous matches,
 duplicate MACs, and existing output files. Add `--dry-run` to review the TOML
 without writing it. Neither generation nor preview opens serial ports.
+
+MACs can use colons, hyphens or 12 hexadecimal digits. Slot names combine
+the model and normalized MAC in lowercase. Within each model the generator
+sorts devices by MAC. Verify the resulting names before using `--retry-slot`.
 
 `--output` names the new configuration file; `--output-dir` names the directory
 for the whole batch, including reports, worker logs and device evidence. The
@@ -442,112 +425,94 @@ format. Use `ports` and `/dev/serial/by-id` to verify it. `{mac_lower}`, `{id}`
 and `{id_lower}` are also supported. Review `UNVERIFIED` pending paths before
 saving. The generated `expected_mac` requires real matching USB serial metadata
 at startup; a path string alone is insufficient. Bridges with an unrelated USB
-serial need a manual configuration instead. Relative profile paths are generated
-from the output TOML directory. The destination directory must already exist.
+serial cannot meet the acceptance identity requirement. Use a manual
+duration-only configuration for technical checks on those bridges.
+The destination directory must already exist.
 
-Start and observe a generated batch in the SSH `tmux` session:
+Preview the batch before starting it inside `tmux`.
 
 ```bash
-uv run altruist-tester batch --config batch.toml --require-expected-mac --dry-run
-uv run altruist-tester batch --config batch.toml --require-expected-mac \
+uv run altruist-tester batch --config runs/configs/soak.toml --dry-run
+uv run altruist-tester batch --config runs/configs/soak.toml \
   --wait-port --wait-port-timeout infinite
 ```
 
-`--require-expected-mac` rejects the whole batch with code `2` if any slot lacks
-`expected_mac`, listing every missing slot before any worker or run artifact is
-created. Preview works while devices are absent; a declared MAC is not a physical
-USB verification. Real workers still check USB/UART identity at capture time.
-Use TOML for this mode; explicit `--port` slots have no expected MACs. Omit the
-flag for the existing manual workflow with bridges that cannot expose a MAC.
+Acceptance modes require `expected_mac` for every slot. On a technical
+batch without a mode, add `--require-expected-mac` to enforce the same
+presence requirement. A dry run can show `UNVERIFIED` for an absent unit
+or `MISMATCH`. Resolve a mismatch before capture. The worker checks the USB
+serial before and immediately after opening the port. A later contradictory
+UART identity also stops the slot.
 
 Plug expected devices in at any pace. Each slot waits independently and receives
 the full configured capture duration after its port opens. Other USB devices are
-not added. An absent expected device keeps the batch unfinished; Ctrl+C/SIGTERM
-stops waiting and capturing workers and retains completed workers' results.
+ignored. With infinite waiting, an absent device keeps the batch unfinished.
+Ctrl+C/SIGTERM stops waiting and capturing workers and retains completed results.
 Interrupted raw captures remain on disk but have not completed acceptance.
-No automatic reset or Wi-Fi preparation/retry is enabled. Existing finite wait
-timeouts remain available, with two minutes as the default.
+The tester does not reset devices or configure Wi-Fi. The default finite
+wait is two minutes.
 
-Create a batch config that maps each physical hub slot to a `by-path` port and
-to the correct tester profile:
+### Manual hub mapping
+
+For a fixed hub, save this example as `runs/configs/stand.toml`.
+Replace both paths and MACs. Use distinct slots, resolved ports and MACs.
+Set each profile explicitly for mixed batches. A shared `[batch].device_config`
+can supply a common profile for a homogeneous batch.
 
 ```toml
 [batch]
-duration = "24h"
+mode = "production"
 baud = 115200
-output_dir = "/home/pi/altruist-runs"
+output_dir = "runs"
+wait_port = true
+wait_port_timeout = "5m"
 
 [[devices]]
 slot = "slot-01"
 model = "urban"
-port = "/dev/serial/by-path/<hub-port-for-slot-01>"
-config = "/home/pi/altruist-tester/configs/urban.example.toml"
+expected_mac = "01:02:03:04:05:06"
+port = "/dev/serial/by-path/pci-0000:00:14.0-usb-0:1.2:1.0"
+config = "../../configs/urban.example.toml"
 
 [[devices]]
 slot = "slot-02"
 model = "insight"
-port = "/dev/serial/by-path/<hub-port-for-slot-02>"
-config = "/home/pi/altruist-tester/configs/insight.example.toml"
+expected_mac = "01:02:03:04:05:07"
+port = "/dev/serial/by-path/pci-0000:00:14.0-usb-0:1.1:1.0"
+config = "../../configs/insight.example.toml"
 ```
-
-Do not rely on USB metadata to select Urban or Insight rules. The USB identity
-answers which concrete board is connected; `model` and `config` answer how that
-slot should be tested.
-
-Preview the setup before opening serial ports:
 
 ```bash
-uv run altruist-tester batch --config /home/pi/batch.toml --dry-run
+uv run altruist-tester batch --config runs/configs/stand.toml --dry-run
 ```
 
-The dry-run should show:
+Check each mapping and substitute `runs/configs/stand.toml` for the
+generated file in the [production procedure](#acceptance-on-the-stand).
+A `--mode` argument must agree with the file and its duration.
+The [MAC example](../configs/batch.mac.example.toml) and
+[USB example](../configs/batch.usb.example.toml) default to 24-hour
+technical captures. A port-only `batch --port` list also lacks the
+per-slot identity information needed for acceptance.
 
-- every slot from the config;
-- every expected `by-path` port;
-- the effective Urban or Insight profile for each slot;
-- detected USB identity when the port is present.
+### Monitor a batch
 
-Start the batch inside `tmux`:
+The interactive display refreshes about once a second. Enlarge a clipped
+terminal or set `NO_COLOR=1` to disable color. Redirected output and
+`TERM=dumb` use sequential updates. State changes can appear between the
+periodic counters. Slots start independently, so there is no overall percentage.
 
-```bash
-tmux new -s altruist-batch
-uv run altruist-tester batch --config /home/pi/batch.toml
-```
+| Display | Interpretation |
+| --- | --- |
+| `WAIT_PORT` | Waiting for this port. Check remaining time or `unlimited`. |
+| `OPENING` | The worker is attempting to open the port. |
+| `CAPTURE open=yes` | Capture has started. Watch bytes, silence, HEALTH and samples. |
+| `STATUS AGE` | Age of the latest progress snapshot. A finished slot has no live age. |
+| `wifi=OK` | The last HEALTH reported an association. IP readiness and delivery still need evidence. |
+| `ERROR` or `INTERRUPTED` | Check the worker error or cancellation and retain the incomplete run. |
 
-In a TTY the command updates a screen about once a second, showing total
-elapsed time, worker counts, the artifact directory and compact aligned rows
-for slots. Devices appear consecutively below shared column headings; narrow
-windows split metric columns into groups with repeated slot/state columns.
-Color distinguishes states, errors and observations; use `NO_COLOR=1` to
-disable it. Green capture/telemetry/Wi-Fi cells do not establish acceptance.
-It works with the terminal provided by SSH/tmux. Enlarge the terminal if a
-clipping notice appears. On completion or interruption the screen/cursor are
-restored and a compact results table is printed: slot, verdict, worker exit
-code and short finding codes/error reason. Final rows keep configuration order;
-serial errors show the cause without the long port prefix. The full message
-remains in reports. Completed live rows show `—` for STATUS AGE.
-Check WARN even for worker code 0;
-ERROR identifies infrastructure failures and INTERRUPTED cancelled workers.
-Acceptance modes wrap the full decision reason and action. Other runs
-abbreviate long reasons. Use the printed `Report:` path for full details.
-The `Artifacts:` path contains worker logs; full commands are retained in
-`batch_summary.json` instead of long startup lines. `TERM=dumb` uses
-sequential output. With redirected output, counters are printed about every
-ten seconds; state changes, first bytes and first telemetry are polled every
-second and printed when observed.
-`WAIT_PORT` shows elapsed waiting
-and remaining time or `unlimited`; `OPENING` identifies an attempted open;
-`CAPTURE open=yes` shows an open port, capture duration/percentage, received
-bytes/first-byte receipt, UART silence, parsed telemetry and HEALTH/sample counts.
-The single-device progress counter `health` also counts parsed `[HEALTH]` records;
-these counts do not establish sensor validity.
-The last Wi-Fi HEALTH state includes its age; `unknown` means no observation,
-and `OK` does not prove IP readiness or sustained stability. HEALTH contains
-runtime/link counters, device time and optional reset context, as described in the
-[health contract](sensor-log-patterns.md#health-contract). A silent open port
-does not establish AP mode or a Wi-Fi failure. Worker failures include the exit
-code and diagnostics on this console. Snapshots have `status_age` so stale status
-is visible. Total batch time has no percentage because capture starts differ.
+A green live cell indicates activity. Read the final decision, reason and
+action in configuration order. Check `Report:` for the full findings and
+`Artifacts:` for the worker directories.
 
 For intermittent upload errors, check host time synchronization and the
 reported `host receipt minus device (s)`. A positive value means the host
@@ -557,11 +522,9 @@ device, whole-second rounding, USB buffering and host delays. Check the
 service logs separately. The time difference cannot establish the cause
 of an HTTP response or confirm delivery.
 
-Output remains line-oriented when redirected to a file. Each slot's
-`worker.progress.json` is a bounded atomic status snapshot, separate from the
-run's UART/evidence artifacts; it is not a resume checkpoint. USB MAC mismatch,
-unavailable required USB identity, or conflicting observed UART identity stops
-that slot with infrastructure code `2`; neighboring slots continue.
+Each slot's `worker.progress.json` is a live status snapshot. It cannot
+resume a run. A USB MAC mismatch, missing required USB identity or conflicting
+UART identity stops that slot with exit 2. Neighboring slots continue.
 `batch_report.txt` includes worker exit codes and available error reasons,
 including expected/observed MAC. The reason comes from the failed run summary,
 then an ERROR snapshot or a bounded stderr tail if no usable summary exists;
@@ -569,122 +532,54 @@ worker launch errors are also retained. Full worker stdout/stderr stay in the
 slot directory. `batch_summary.json` exposes `worker_returncode` and
 `worker_error` in `devices` and `device_results`.
 
-Detach from `tmux` with `Ctrl-b`, then `d`.
-
-Reattach later:
-
-```bash
-tmux attach -t altruist-24h
-```
-
-or, for the multi-device session:
-
-```bash
-tmux attach -t altruist-batch
-```
+Detach with `Ctrl-b` then `d`. Reattach with `tmux attach -t altruist-24h`
+or the session name you used for the batch.
 
 ## Live Checks
 
-The CLI progress line should show increasing elapsed time, serial line and byte
-counters, parsed samples, and current serial silence.
+Use the directory printed for **this** run. A shared output root can contain
+several simultaneous captures. For a batch, each `devices/<slot>/` has
+`worker.progress.json` and the worker's stdout and stderr logs. The nested
+run directory holds the raw UART and measurement files. The final batch report
+is available after the workers finish.
 
-In another SSH session, inspect the latest run directory:
-
-```bash
-latest_run="$(ls -td ~/altruist-runs/* | head -n 1)"
-echo "$latest_run"
-tail -n 50 "$latest_run/serial.log"
-tail -n 20 "$latest_run/events.jsonl"
-tail -n 20 "$latest_run/samples.jsonl"
-```
-
-For a batch run, inspect the latest batch directory:
-
-```bash
-latest_batch="$(ls -td ~/altruist-runs/batch_* | head -n 1)"
-echo "$latest_batch"
-cat "$latest_batch/batch_report.txt"
-python -m json.tool "$latest_batch/batch_summary.json" | less
-```
-
-Per-device worker logs are under:
-
-```text
-<batch-dir>/devices/<slot>/worker.stdout.log
-<batch-dir>/devices/<slot>/worker.stderr.log
-```
-
-Each worker then writes the normal single-device artifacts inside its slot
-directory.
-
-If `serial.log` stays empty for several minutes, check:
-
-- USB-C cable and power;
-- selected serial port;
-- device Wi-Fi provisioning state;
-- whether another process has the serial port open.
-
-Capture counts complete UART lines for parsing and keeps all received bytes in
-`serial.log`. If the capture ends mid-line, the trailing bytes remain available
-for diagnosis in the raw log.
+Watch elapsed time, bytes, samples and current silence. If the port stays
+silent, check the selected path, cable, power, provisioning and any other
+serial client. The tester parses complete lines. Trailing partial bytes
+remain in `serial.log`. Avoid printing raw startup logs on shared terminals.
 
 ## After the Run
 
-The command exits with:
-
-- `0` when the run completed without `FAIL` findings;
-- `1` when health checks produced `FAIL`;
-- `2` for CLI/config/serial-open errors.
-
-Inspect the latest artifacts:
-
-```bash
-latest_run="$(ls -td ~/altruist-runs/* | head -n 1)"
-cat "$latest_run/report.txt"
-python -m json.tool "$latest_run/summary.json" | less
-```
-
-Start with `report.txt` for the human summary, then use `summary.json` for the
-full verdict and per-rule payloads. Keep `serial.log` as the source of truth for
-firmware/parser investigations.
-
-For batch runs, start with `batch_report.txt`. It shows the overall verdict,
-per-slot verdicts, device identity, model/profile, short findings, and links to
-per-device reports. If identity is missing or conflicting, the report shows a
-warning for that slot without failing the batch by identity alone.
+Open `batch_report.txt` for a batch or `report.txt` for one capture. Use
+`batch_summary.json` or `summary.json` to inspect details. For each label,
+check the [decision and next action](../README.md#reading-the-result).
+Technical exit 0 includes warnings. Exit 1 indicates a technical failure.
+Exit 2 takes precedence for configuration, identity, serial or worker errors.
 
 ## Expected First-run Outcomes
 
-For a healthy configured device:
+For a clean, full-profile run, look for fresh samples from each expected
+physical sensor, stable runtime counters, no excessive silence and a
+`PASS_CANDIDATE` technical verdict. A required Map route needs `confirmed`.
+In production also check power-on evidence and the slot decision.
+Investigate any WARN. It can require a repeat or a hold even with exit 0.
+A missing or inconsistent worker summary can fail the batch despite the
+worker returning 0. Check `summary_error` before attributing a fault.
 
-- `serial.log` grows throughout the run;
-- `samples.jsonl` contains all expected sensor metrics;
-- `summary.json` has `samples_seen: true`;
-- `sensor_presence.status` is `ok`;
-- `serial_silence.status` is `ok`;
-- `runtime_counters.status` is `ok`;
-- when the selected route is `required`, the Map check shows `confirmed`
-  for a Legacy attempt or a matched CPS HTTP success;
-- final `rules.verdict` is either `PASS_CANDIDATE` or `WARN`.
-
-`WARN` is acceptable for the first real long run when it points to tuning needs,
-for example a threshold that is too strict for the current firmware cadence.
-`FAIL` should be investigated before accepting the device.
+In `batch_summary.json`, each slot counts once. A failed worker takes
+precedence over a saved warning. The batch verdict is `FAIL` if any slot
+fails, `WARN` if at least one warns and none fail, and `PASS_CANDIDATE`
+if all pass. Check `acceptance_counts` separately. For an identity conflict,
+compare `device_identity` and the USB and UART sources before attributing
+any findings to the label.
 
 ## What to Save
 
-For a production record or bug report, keep the whole run directory:
-
-```text
-serial.log
-events.jsonl
-samples.jsonl
-summary.json
-report.txt
-```
-
-If sending a compact result to chat or an issue, start with `report.txt` and add
-the relevant `summary.json` section.
+Preserve the complete batch or run folder, including nested workers, raw
+`serial.log`, `events.jsonl`, `samples.jsonl` and both report formats.
+Keep the [unit record](unit-acceptance.md) outside generated files. For an
+issue, share only reviewed and redacted excerpts. For UART diagnostics
+start with [safe extraction](diagnostic-procedures.md#safe-extraction-without-devices).
 
 ## Inspect malformed PAYLOAD diagnostics
 
@@ -697,12 +592,6 @@ normal payload statistics and readings; this diagnostic alone adds no severity.
 See
 [the parser contract](sensor-log-patterns.md#malformed-payload-diagnostics)
 for the exact fields and bounds.
-
-Physical presence requires each preset's metrics from its named JSON sensor,
-with aliases normalized. PAYLOAD samples are excluded from measurements. Imported Urban readings cannot
-confirm a physical module; missing pairs fail and are listed in summary/report.
-Use `expect.metrics` alone for checks that intentionally accept any source.
-See [presence semantics](sensor-log-patterns.md#physical-sensor-presence).
 
 ## Investigate an SD failure on Insight
 
@@ -733,9 +622,9 @@ counting both can overstate loss. A high first sequence can reflect late
 attachment. Use the measurement and failed-cycle counters to assess the sensor
 itself. A single snapshot can carry several metrics or just a state change.
 
-Use the existing Urban/Insight profiles and expected-MAC guard. The first
-versioned UART stream is required throughout capture; inspect
-`summary.sensor_observations.source` for `serial_observation_v2` and require no
+Use the existing Urban/Insight profiles and expected-MAC guard. Versioned
+UART v2 observations are required throughout capture. Inspect
+`sensor_observations.source` for `serial_observation_v2` and require no
 contract issues. Presence must come from each expected physical sensor. Compare
 duplicate counts with accepted samples: cached observations must not
 increase measurement counts. For each slow sensor, use its explicit profile
@@ -749,7 +638,6 @@ Choose a capture window that covers the configured sensor intervals with a
 margin. Keep measurement intervals and network/encryption settings consistent
 with the intended operating conditions. Short checks do not replace full burn-in
 or long-duration VOC observation.
-
 
 Before opening serial, select an explicit UART v2 profile and review
 `observations.firmware_source`, `observations.settings_rule` and each canonical
@@ -766,7 +654,6 @@ exit 2. Inspect `sensor_observations.profile_error`, expected settings, declared
 settings and BUILD in summary/report, correct the environment/profile, and start
 a new capture. This outcome is a setup problem, not a sensor defect. Missing
 required fields and contradictory counters/history remain FAIL/exit 1.
-
 
 ### Interpret UART v2 acceptance evidence
 
@@ -827,13 +714,10 @@ metric percentage is informational. A missing required sensor can have
 zero readings even when its peers have full coverage. If a device rebooted,
 review its boot history instead of combining the two periods.
 
-Choose a capture duration sufficient for the required evidence rather than
-extending it automatically. At T=300 seconds, roughly 20 minutes is a useful
-short-check allowance, but it cannot guarantee three successful measurements
-or replace a separately scheduled burn-in. Short programming checks may
-legitimately retain coverage WARN. Review the selected debug firmware's v2
-and driver-success telemetry before using hardware results for acceptance.
-
+For a 300 s interval, use the 16-minute `quick` default. This allows time
+for three scheduled readings but cannot guarantee three valid measurements.
+If coverage is insufficient, investigate timing and use a longer appropriate
+mode or a separate technical capture. Never combine partial runs.
 
 ## Repeating a recovered sensor cycle
 

@@ -22,9 +22,12 @@ Do not record passwords, tokens, private keys or raw logs here.
 
 ## Capture and review
 
-Start production from power off. Copy every attempt from
-`altruist-tester history --mac FULL_MAC --runs-dir runs`. Include isolated
-repeats and incomplete captures. Append rows as needed.
+Verify the USB identity, disconnect power, start production with
+`--wait-port` and apply power when the slot shows `WAIT_PORT`. Use a
+batch even for one unit to support linked repeats. Run
+`uv run altruist-tester history --mac FULL_MAC --runs-dir runs` with the
+label MAC and each actual output root. Record every attempt, including
+incomplete captures. For linked repeats use the **batch slot decision**.
 
 | UTC · mode · duration | Slot · report path | Debug BUILD · tester version · profile | Verdict · decision · reason · follow-up |
 | --- | --- | --- | --- |
@@ -35,11 +38,15 @@ repeats and incomplete captures. Append rows as needed.
   Review interruptions and earlier failures. Document the fix and retest.
 - [ ] For `SENSOR_RECOVERY_RETEST`, record the sensor, failed cycle, recovery
   and the linked 90-minute production result. Verify `SENSOR_RECOVERY_CLEARED`
-  in the batch report and review independent holds and failures separately.
-- [ ] Urban microphone — record activity alone or [activity plus sound](raspberry-pi-24h-runbook.md#urban-sound-check).
+  in the batch report. If interrupted, [link the next full repeat to the
+  original incident](raspberry-pi-24h-runbook.md#repeating-a-recovered-sensor-cycle).
+  Review prior HOLD and FAIL decisions separately.
+- [ ] Urban microphone — record full-profile block and level checks, plus any
+  [controlled sound test](raspberry-pi-24h-runbook.md#urban-sound-check).
   For sound, record position, source, volume, actual playback times, minimum
   rise and all three medians from `measurement_coverage.sound`. Check SDS pauses.
-  Activity or a numeric level alone cannot verify the opening.
+  A probe-only profile cannot pass production. Numeric levels alone cannot
+  verify the opening.
 - [ ] Insight — record at least three fresh valid gas readings. Note new VOC
   calculations and initial waiting separately. Initial waiting alone is
   acceptable in production.
@@ -66,7 +73,10 @@ repeats and incomplete captures. Append rows as needed.
   bench credentials and bindings are absent and card contents are approved.
   Avoid blanket resets. If the required final state is unknown, hold the unit.
 
-**Open items, exceptions, evidence and next action** ___________________________
+| Final review | Evidence or open item |
+| --- | --- |
+| Earlier holds, failures and repeat outcomes | |
+| Remaining checks, exceptions and next action | |
 
 **Manual disposition and date** _____________________________________________
 

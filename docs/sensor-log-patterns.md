@@ -1,24 +1,37 @@
 # Sensor Log Patterns
 
-Full sensor JSON and detailed acceptance/protocol tags require debug. Release
-has operational BUILD/LOG records for support, without sensor values, detailed
-PAYLOAD metadata or periodic HEALTH. LOG operational events/status are not a
-measurement source. Runtime/forced verbosity and Testing cannot enable detailed diagnostics
-in release. BME680/SCD4x snapshots end with a newline.
+Use this reference when interpreting evidence or changing a parser.
+For a test procedure see the [stand runbook](raspberry-pi-24h-runbook.md).
+For the difference between a technical verdict and the operator decision
+see [reading the result](../README.md#reading-the-result).
+
+| Source | What it establishes |
+| --- | --- |
+| [Debug UART v2](#versioned-debug-uart-observations) | The only measurement source for sensor acceptance. Check [settings](#expected-effective-settings), [timing and failure budgets](#events-and-reports). |
+| [Ordinary sensor JSON](#full-sensor-json-snapshot) | Diagnostic extraction only. Repeated snapshots cannot establish fresh readings. |
+| [HEALTH](#health-contract) and [BUILD](#build-contract) | Runtime counters, reset context and firmware identity. Check BOOT separately for production. |
+| [PAYLOAD](#payload-contract) and [Map events](#map-server-selection-and-upload-outcomes) | Transport metadata and route-specific evidence. Sensor values never come from transport bodies. |
+| [Display](#display-recovery) and [SD](#sd-uart-diagnostics) | Device reports of refresh attempts and storage operations. Check the actual panel and card separately. |
+
+Release provides operational BUILD and LOG records. Neither a runtime
+verbosity change nor the testing channel enables acceptance readings.
+Debug BME680 and SCD4x snapshots end with a newline.
 
 BME680 and SCD4x have a minimum 300-second fetch interval. Choose a capture
 window that covers the actual configured interval with a margin.
 
 Use [safe diagnostic extraction](diagnostic-procedures.md#safe-extraction-without-devices)
-for model-facing summaries. It reuses the UART parser but emits only fixed metric
-names/counts and validated identity/status fields; unknown keys, raw_fields,
-credentials and entire matching lines are never summary fields.
+to summarize a log without printing its contents. It reuses the UART parser
+to report known metric names, counts and validated identity and status fields.
+It excludes unknown keys, raw_fields, credentials and entire matching lines.
 
 JSON examples are available in `tests/fixtures/sensor_json_snapshots.log`.
 
 ## Full Sensor JSON Snapshot
 
-Observed serial shape:
+The diagnostic `extract` command can recognize this unversioned shape.
+The `run` and `batch` commands require [UART v2](#versioned-debug-uart-observations)
+for measurements.
 
 ```json
 {"service_data":{"robonomics_address":"...","signal_strength":-38},"BME280":{"humidity":{"value":65.98633,"intl_name":"humidity","units":"%"},"temperature":{"value":25.51055,"intl_name":"temperature","units":"°C"},"pressure":{"value":101069.1,"intl_name":"air pressure","units":"hPa"}},"ICS43434":{"noiseMax":{"value":84,"intl_name":"max noise","units":"dB"},"noiseAvg":{"value":81,"intl_name":"mean noise","units":"dB"}},"SDS":{"P1":{"value":16.33125,"intl_name":"PM10","units":"ppm"},"P2":{"value":7.33125,"intl_name":"PM2.5","units":"ppm"}}}
@@ -83,29 +96,11 @@ Parser guidance:
   finite numeric `value`.
 - Keep sensor and metric names as printed by firmware at this step.
 
-Current Insight BME680 JSON also carries numeric `voc_ppb`, `voc_index`,
-`voc_level`, `voc_spikes_today`, `gas_resistance`, and `gas_baseline`, plus text
-`voc_phrase`. The numeric parser preserves all six and ignores the phrase,
-including preserving `voc_level=-1` and zero gas values for diagnosis. Resistance/baseline
-use Ohm; the qualitative VOC index is not concentration in ppm.
-
-BME680 firmware (`sensors/bmx680i2c_sensor.cpp`) emits integer
-`voc_ppb` 0–10000 with unit `ppb`: a relative MOS/ABC scale, not laboratory
-TVOC. Index 0–100 and level 0–3 derive from that scale; daily counter 0–65535
-is also integer. VOC fields are not mandatory in the Insight presence preset.
-Default range checks fail values outside these bounds and fractional values.
-Level -1 is
-an unavailable-reading sentinel and produces WARN; it is not warmup. No elapsed-time
-warmup inference is possible from partial UART capture.
-
-The four BME680 VOC scale/indicator/counter series need not vary. Constant zero or
-nonzero values pass flatline checks with enough samples; gas resistance and
-baseline retain existing diagnostic checks. Cadence checks still apply to all
-observed series. The daily counter saturates at 65535, resets by the device's
-local date (including time synchronization), and is persisted on SPIFFS. It
-may survive reboot or decrease; the tester does not infer a device day from
-host timestamps or require monotonicity. Runtime reboot checks still apply.
-See [README](../README.md) for the acceptance policy.
+For Insight, the numeric parser preserves `voc_ppb`, `voc_index`,
+`voc_level`, `voc_spikes_today`, `gas_resistance` and `gas_baseline`.
+It ignores the text `voc_phrase`. An extracted sentinel or zero gas value
+can help diagnose a log. The [full gas checks](#bme680-gas-measurements)
+require separate evidence from the driver.
 
 ## Physical sensor presence
 
@@ -117,9 +112,34 @@ acceptance and appear as `missing_sensor_metrics` in `sensor_presence` and in
 the report message. `missing_metrics` lists globally absent metric names;
 `missing_sensor_metrics` lists every unconfirmed physical sensor/metric pair.
 Versioned `_observations` records are the only acceptance measurement source.
-Explicit `expect.metrics` alone accepts measurements from any physical sensor;
-an empty expectation set warns. Source labels do not prove hardware initialization.
-Freshness and deduplication are checked separately.
+In technical captures, `expect.metrics` alone accepts a metric from any
+selected physical sensor. An empty expectation set warns. Acceptance modes
+require the model's sensor presets and explicit settings. The Insight preset
+checks SCD4x CO₂, humidity and temperature plus BME680 temperature, humidity
+and pressure. Full Insight acceptance additionally requires gas enabled.
+
+### Technical checks
+
+The tester applies the following checks to accepted readings and runtime
+evidence. The [full profiles](../README.md#device-profiles) provide working
+examples of each configuration section.
+
+- `[expect]` selects sensor presets and metrics. Presets normalize aliases
+  such as `scd41`, `scd40` and `scd4x`, and metric names such as `P1`
+  (PM10), `P2` (PM2.5), `noiseAvg` and `noiseMax`.
+- `[sensor_ranges.<metric>]` sets finite bounds. `[range_checks]` controls
+  unknown metrics. Pressure above 2000 labeled Pa or hPa is divided by
+  100 before comparison with hPa bounds.
+- `[flatline]` checks distinct values per sensor and metric. Limited
+  variation warns. A flat series reaching `fail_after` fails, except for
+  selected all-zero environmental series and the [VOC exceptions](#bme680-gas-measurements).
+  Distinct measurement identities with equal values count for freshness.
+- Uptime decreases and boot counter increases fail runtime checks. An
+  initial boot count above one alone does not. `[serial]` sets silence
+  thresholds. See also [runtime alerts](#runtime-keyword-alerts).
+- `[log_contract]` controls the startup window. Slow readings have
+  [separate timing limits](#events-and-reports). `[uploads]` controls
+  [Map checks](../README.md#map-checks) independently.
 
 ## Health Contract
 
@@ -175,7 +195,12 @@ Parser guidance:
 - Treat `profile` as the build profile (`release` or `debug`). USB sensor
   acceptance requires debug: explicit release, unknown profiles and conflicting
   BUILD identity fields exit 2 before sensor rules. Missing BUILD/profile
-  metadata warns and retains strict debug UART checks; it does not imply release.
+  metadata warns and retains strict debug UART checks. With `--mode`,
+  an explicit non-debug profile stops capture when BUILD arrives. Without
+  a mode the tester checks the profile after recording.
+- A stage PASS requires a 7–40 digit hexadecimal commit. Production also
+  needs a stable or testing channel and `startup.status = power_on`.
+  Only a BOOT matched to HEALTH can confirm the power-on reset.
 
 ## Payload Contract
 
@@ -318,8 +343,8 @@ hexadecimal components separated by `-`), model (`urban`/`insight`), sensor,
 snapshot_seq, time_ms, cycle_seq, state, reason, settings, channels and failures.
 Sensor names are BME280/BMP280/BME680/SCD4x/SDS/ICS43434. Context changes during
 capture fail. Snapshot sequence starts at one and advances per sensor even when
-a generated line is lost. cycle_seq counts completed external cycles. The old
-`errors` field is invalid; failed cycles are separate from diagnostic messages.
+a generated line is lost. cycle_seq counts completed external cycles. The
+`errors` field is invalid. Failed cycles are separate from diagnostic messages.
 An explicit `snapshot_overflow` marker fails without salvaging measurements.
 
 `snapshot_counts` groups accepted publications by profile sensor. `first_seq`
@@ -472,9 +497,9 @@ coverage WARN. Only counter increases after the accepted baseline spend the
 capture budget. Repeated history is deduplicated. A missing bounded-tail prefix
 keeps its counter delta, but its exact times are never invented.
 
-Slow-metric cadence uses the explicit profile's `measurement_interval_ms` T.
+Slow-metric cadence uses the explicit profile's `measurement_interval_ms` T in seconds.
 Gaps and freshness WARN at >=T+60 seconds and FAIL at >=2T+300 seconds. First
-success WARNs at >=T+60 and FAILs at >=T+300. Host time extends the last age
+success warns at >=T+60 and FAILs at >=T+300. Host time extends the last age
 without a UART snapshot; HEALTH does not refresh sensor evidence. At least
 three distinct successful capture identities per mandatory metric are needed
 for a positive cadence result. One or two give coverage WARN. Historical
@@ -504,8 +529,9 @@ Noise-window statistics never become metric samples.
 
 The completed run and batch entries include `measurement_coverage.slow`
 per expected sensor/metric, excluding activity-only channels. The reference
-count is floor(duration / configured interval). The percentage is null if
-there is no complete period. `measurement_coverage.microphone` counts
+count is floor(duration / configured interval). An early first reading can
+push coverage above 100%. The percentage is null if there is no complete
+period. `measurement_coverage.microphone` counts
 successful and failed blocks after the baseline and reports the lowest
 rate over complete accepted windows, or null without any. An observed reboot
 marks coverage interrupted. These fields do not set additional verdicts.
@@ -555,6 +581,11 @@ its own line number and existing severity. Only these events count toward
 CSV contents and periodic write counters provide no sensor samples or extra
 write events. The write message alone cannot prove durable storage.
 
+The debug writer checks the returned byte count including CRLF. A short
+header write stops the append with `csv_header_write_failed`. A short row
+gives `csv_data_write_failed`. Both increment the CSV failure count and
+`sd_errors`. Even a complete write can fail the separate readback check.
+
 The exact debug line `[SUBSYSTEM] event subsystem=sd reason=csv_verified sensor=SCD4x`
 is a positive subsystem event. The sensor identifier accepts 1–64 ASCII
 letters, digits, underscores or hyphens. The firmware reopened the file and
@@ -579,6 +610,23 @@ the same capture, in UART order. A mount alone does not qualify. These
 diagnostics cannot establish continuous availability.
 
 ### BME680 gas measurements
+
+The full Insight profile requires at least three fresh, valid gas readings.
+Quick and soak also require at least three new VOC calculations. Production
+allows the initial wait described below. An [activity profile](#acquisition-probes-and-limited-activity-profiles)
+can only check the probe.
+
+The firmware uses a relative MOS/ABC scale. `voc_ppb` is reported in ppb
+and does not establish a laboratory TVOC concentration. The default integer
+ranges are 0–10000 for `voc_ppb`, 0–100 for `voc_index`, 0–3 for `voc_level`
+and 0–65535 for `voc_spikes_today`. Fractional and out-of-range values fail
+range checks. A sampled `voc_level=-1` warns that a reading is unavailable.
+It differs from a null estimate before the first calculation.
+
+These four series need no variation once enough samples exist. A daily
+count can saturate, survive reboot or decrease at the device's local day
+boundary. The tester does not infer a day from host time or require a
+monotonic count. Gas resistance and baseline in ohms retain their checks.
 
 After the first acquisition, full debug snapshots include
 `_observations.gas_reading`, for example
