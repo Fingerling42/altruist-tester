@@ -142,9 +142,13 @@ USB metadata is not used to infer Urban versus Insight.
   --duration-seconds 330
 ```
 
-No reset command is sent; DTR/RTS are set false before opening. This does not
-prove that opening CDC cannot reset a particular device. A serial exclusive open
-is requested. The tool does not flash, erase or reconfigure a device.
+The capture uses the same pySerial DTR/RTS defaults as `run` and `batch`
+and requests exclusive access. Setting both to `False` on open can cause
+a USB reset on ESP32-C6. No reset command is sent. Opening CDC can still
+affect the device depending on its driver and board. When checking continuity,
+compare boot counters and uptime before and after the capture. A fresh BUILD
+alone cannot prove uninterrupted operation. The tool does not flash, erase
+or reconfigure the device.
 
 Startup data is kept separately and excluded from the observation predicate.
 For debug, duration must cover declared cadence plus margin. Supply the actual

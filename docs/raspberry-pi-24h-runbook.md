@@ -32,6 +32,8 @@ The [maintained diagnostic procedures](diagnostic-procedures.md) provide safe
 summaries, explicit startup/cadence windows, bounded HTTP checks and durable
 per-attempt checkpoints. Raw startup logs may contain credentials; use safe
 extraction instead of printing matching configuration lines.
+If you attach to a running device, compare boot counters and uptime across
+the USB open. Record a USB reset separately from a power cycle.
 
 ## Goals
 

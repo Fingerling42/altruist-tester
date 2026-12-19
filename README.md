@@ -53,6 +53,8 @@ reset context.
 
 For safe extraction, bounded UART capture and separate HTTP/reboot checks, see
 [diagnostic procedures](docs/diagnostic-procedures.md).
+When attaching to a running device, verify boot continuity across the port
+open. The board and USB driver can affect the reset lines.
 
 ## Quick Start
 

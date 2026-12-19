@@ -758,12 +758,10 @@ def main(argv=None):
                 or Path(infos[0].device).resolve() != Path(args.port).resolve()
             ):
                 raise CheckError("usb_identity_mismatch")
-            stream = serial.Serial(
-                port=None, baudrate=115200, timeout=0.2, exclusive=True
-            )
-            stream.dtr, stream.rts, stream.port = False, False, args.port
-            stream.open()
-            with stream:
+            # Match run/batch. Clearing DTR and RTS on open can reset USB-JTAG C6.
+            with serial.Serial(
+                args.port, baudrate=115200, timeout=0.2, exclusive=True
+            ) as stream:
                 startup, summary = capture_uart(
                     stream, args.startup_seconds, args.duration_seconds, attempt
                 )
