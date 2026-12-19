@@ -133,6 +133,9 @@ listed.
 
 ## Acceptance on the stand
 
+Prepare a [unit acceptance record](unit-acceptance.md) for each device.
+Record the physical revision, enclosure and fitted features before capture.
+
 1. Close serial consoles, including Web Serial tabs. Confirm each MAC with
    `altruist-tester ports`. Assign the model from the label and select the
    matching debug UART v2 profile. Check expected settings and prepare Wi-Fi.
@@ -186,6 +189,9 @@ uv run altruist-tester batch --config pair.toml --previous-batch runs/batch_ID \
    conclusions. A label, slot name or path alone cannot confirm the MAC.
    A conflict must be resolved separately. Record the links to all attempts
    in the unit's final checklist.
+7. Finish the manual checks and verify the actual release build and first
+   start against the approved configuration. Keep incomplete units aside.
+   Store the completed record separately from the generated reports.
 
 ## Checking network results
 
