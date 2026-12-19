@@ -1235,8 +1235,11 @@ def _print_batch_result(
             reason = ", ".join(device.get("failed_checks") or [])
         if not reason and device.get("findings_count"):
             reason = f"{device['findings_count']} finding(s)"
+        action = ""
         if choice := device.get("acceptance"):
-            reason = f"{choice['decision']} - {choice['action']} ({choice['reason']})"
+            reason = f"technical={verdict}"
+            verdict = choice["decision"]
+            action = terminal_text(f"[{choice['reason']}] {choice['action']}")
         rows.append(
             (
                 terminal_text(str(device["slot"])),
@@ -1245,10 +1248,13 @@ def _print_batch_result(
                 if device.get("worker_returncode") is not None
                 else "-",
                 terminal_text(compact_worker_error(str(reason or "-"))),
+                action,
             )
         )
     slot_width = max(4, min(32, max((len(row[0]) for row in rows), default=4)))
-    result_width = max(6, max((len(row[1]) for row in rows), default=6))
+    counts = aggregate.get("acceptance_counts")
+    heading = "DECISION" if counts else "RESULT"
+    result_width = max(len(heading), max((len(row[1]) for row in rows), default=0))
     width = shutil.get_terminal_size(fallback=(120, 24)).columns
     reason_width = max(12, width - slot_width - result_width - 12)
     color = (
@@ -1256,19 +1262,20 @@ def _print_batch_result(
         and os.environ.get("TERM") != "dumb"
         and "NO_COLOR" not in os.environ
     )
+    if counts:
+        typer.echo("Acceptance: " + ", ".join(f"{n} {k}" for k, n in counts.items()))
     typer.echo(
-        f"Results: {aggregate['devices_passed']} pass, "
+        ("Technical runs: " if counts else "Results: ")
+        + f"{aggregate['devices_passed']} pass, "
         f"{aggregate['devices_warned']} warn, {aggregate['devices_failed']} fail"
     )
-    if counts := aggregate.get("acceptance_counts"):
-        typer.echo("Acceptance: " + ", ".join(f"{n} {k}" for k, n in counts.items()))
-    typer.echo(f"{'SLOT':<{slot_width}}  {'RESULT':<{result_width}}  EXIT  DETAILS")
-    for slot, result, code, reason in rows:
+    typer.echo(f"{'SLOT':<{slot_width}}  {heading:<{result_width}}  EXIT  DETAILS")
+    for slot, result, code, reason, action in rows:
         shade = (
             typer.colors.GREEN
-            if result == "PASS_CANDIDATE"
+            if result in {"PASS_CANDIDATE", "PASS"}
             else typer.colors.YELLOW
-            if result in {"WARN", "INTERRUPTED", "UNKNOWN"}
+            if result in {"WARN", "INTERRUPTED", "UNKNOWN", "RETEST", "HOLD"}
             else typer.colors.RED
         )
         label = (
@@ -1276,11 +1283,19 @@ def _print_batch_result(
             if color
             else f"{result:<{result_width}}"
         )
-        typer.echo(
-            f"{slot[:slot_width]:<{slot_width}}  {label}  {code:>4}  "
-            + textwrap.shorten(reason, width=reason_width, placeholder="..."),
-            color=color,
-        )
+        if not action:
+            slot = slot[:slot_width]
+            reason = textwrap.shorten(reason, width=reason_width, placeholder="...")
+        typer.echo(f"{slot:<{slot_width}}  {label}  {code:>4}  {reason}", color=color)
+        if action:
+            typer.echo(
+                textwrap.fill(
+                    action,
+                    width=max(12, width),
+                    initial_indent="  ",
+                    subsequent_indent="  ",
+                )
+            )
     typer.echo(f"Report: {batch_dir / 'batch_report.txt'}")
     typer.echo(f"Artifacts: {batch_dir}")
 

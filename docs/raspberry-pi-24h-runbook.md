@@ -168,7 +168,9 @@ uv run altruist-tester batch --config pair.toml --wait-port
    identical BUILD is fine. If BOOT was missed or the unit was
    reset via USB, repeat production from power-on. Preserve other failures.
    A release build cannot supply the required measurements.
-4. Read the action for each slot in `batch_report.txt`. For RETEST check
+4. Read DECISION in the final table and the action below each slot. The
+   technical counts include failed runs due to setup or USB errors. Check
+   `batch_report.txt` for all findings. For RETEST check
    the cable, power and port, then run that slot alone with the same mode,
    MAC, model and profile. A `missing_serial_port` result includes a timed-out
    wait for a named port. Check enumeration and the configured path before
@@ -494,7 +496,8 @@ serial errors show the cause without the long port prefix. The full message
 remains in reports. Completed live rows show `—` for STATUS AGE.
 Check WARN even for worker code 0;
 ERROR identifies infrastructure failures and INTERRUPTED cancelled workers.
-Long reasons are abbreviated; use the printed `Report:` path for full details.
+Acceptance modes wrap the full decision reason and action. Other runs
+abbreviate long reasons. Use the printed `Report:` path for full details.
 The `Artifacts:` path contains worker logs; full commands are retained in
 `batch_summary.json` instead of long startup lines. `TERM=dumb` uses
 sequential output. With redirected output, counters are printed about every
