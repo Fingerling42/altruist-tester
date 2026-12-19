@@ -22,7 +22,7 @@ PROFILE = Path("configs/urban-activity.example.toml").resolve()
 @pytest.mark.parametrize(
     "mode,default,low,high",
     [
-        ("quick", 900, 600, 900),
+        ("quick", 960, 600, 960),
         ("production", 5400, 3600, 5400),
         ("soak", 86400, 86400, 259200),
     ],
@@ -406,7 +406,7 @@ model = "urban"
 expected_mac = "{MAC}"
 """
     p.write_text(base)
-    assert load_batch_config(p).duration_seconds == 900
+    assert load_batch_config(p).duration_seconds == 960
     with pytest.raises(ConfigError, match="conflicts"):
         load_batch_config(p, mode="production")
     for invalid in [
@@ -525,7 +525,7 @@ def test_run_errors_preserve_exit_and_give_action(monkeypatch, tmp_path, case, a
         )
     if case == "panic":
         assert summary["acceptance"]["reason"] == "PANIC"
-    assert summary["mode"] == "quick" and summary["duration_sec"] == 900
+    assert summary["mode"] == "quick" and summary["duration_sec"] == 960
     assert action in result.output and action in (run / "report.txt").read_text()
 
 

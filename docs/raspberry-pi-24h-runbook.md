@@ -145,7 +145,9 @@ Record the physical revision, enclosure and fitted features before capture.
    For firmware exposing only microphone or gas activity probes, substitute
    `urban-activity.example.toml` or `insight-activity.example.toml` as applicable.
    Keep the measurement limitation open for final review.
-2. Select a [capture mode](../README.md#acceptance-modes). Replace the example
+2. Select a [capture mode](../README.md#acceptance-modes). For `quick`, use
+   the 16-minute default to allow for three slow readings after attachment.
+   An explicit `batch.duration` overrides the default. Replace the example
    MACs. Use a new filename and inspect both mappings before starting.
 
 ```bash

@@ -117,7 +117,7 @@ A duration alone runs the technical checks without an operator decision.
 
 | Mode | Default | Allowed duration | Purpose |
 | --- | --- | --- | --- |
-| `quick` | 15m | 10–15 min | Screen an assembly or repair. Follow with production |
+| `quick` | 16m | 10–16 min | Screen an assembly or repair. Follow with production |
 | `production` | 90m | 60–90 min | Check each unit before final preparation |
 | `soak` | 24h | 24–72 h | Check stability of selected units |
 

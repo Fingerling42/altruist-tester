@@ -221,7 +221,7 @@ def _duration_input(value: object, name: str) -> str:
 
 # Modes set a capture window. They never lower the profile's evidence limits.
 ACCEPTANCE_WINDOWS = {
-    "quick": ("15m", 600, 900),
+    "quick": ("16m", 600, 960),
     "production": ("90m", 3600, 5400),
     "soak": ("24h", 86400, 259200),
 }
