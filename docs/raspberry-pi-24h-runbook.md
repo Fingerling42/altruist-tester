@@ -204,6 +204,22 @@ reports for firmware, profile and port changes.
 
 ## Checking network results
 
+Run `uv run altruist-tester batch-review runs/batch_ID` on a finished
+batch with one worker folder per slot. The command compares serial open
+and capture errors, missing ports, oversized lines, invalid UART snapshots
+and jumps in snapshot sequence within one sensor and boot. It also compares
+failed sends by channel and numeric code. Map attempts are grouped by route
+(including unclassified) and show whether the two reported hosts match.
+Health probes are excluded. Fallback can still succeed after a failed attempt.
+
+Check the nearest pair in different slots for each signal. Clock times are
+from the host. A gap is noticed at the next snapshot. A large delta is
+possible even for the nearest pair. Compare the times with USB events on
+the stand, device uptime, access point availability, DNS and service logs.
+Proximity alone cannot identify the cause. Check each report separately
+even when no pair was found. Missing worker folders or unreadable event
+files interrupt comparison with exit 2.
+
 Compare `map_sends` across slots. Check CPS and legacy attempts, HTTP
 codes, interrupted sequences and fallback successes. Keep datalog separate.
 For unclassified events verify the debug build and UART continuity. For

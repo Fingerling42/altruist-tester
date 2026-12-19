@@ -33,6 +33,7 @@ from altruist_tester.artifacts import (
     utc_now,
 )
 from altruist_tester.batch_generation import generate_batch_toml
+from altruist_tester.batch_review import timing_lines, worker_dirs
 from altruist_tester.batch_terminal import (
     BatchSlotStatus,
     BatchTerminal,
@@ -1697,6 +1698,32 @@ def history(
         )
     if unreadable:
         raise typer.Exit(2)
+
+
+@app.command("batch-review")
+def batch_review(
+    batch_dir: Annotated[
+        Path, typer.Argument(exists=True, file_okay=False, readable=True)
+    ],
+) -> None:
+    """Compare UTC event times across slots of a finished batch, read-only."""
+    try:
+        workers = worker_dirs(batch_dir)
+        lines = list(timing_lines(workers))
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        RecursionError,
+        OverflowError,
+    ) as exc:
+        raise typer.BadParameter(
+            terminal_text(str(exc)), param_hint="BATCH_DIR"
+        ) from exc
+    typer.echo("Closest host receipt times across slots. No cause or verdict inferred.")
+    for line in lines:
+        typer.echo(terminal_text(line))
 
 
 @app.command("batch-generate")

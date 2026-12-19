@@ -208,6 +208,13 @@ windows across devices, including interrupted attempts. They do not measure
 elapsed time. These counts describe the selected records only. They cannot
 establish shipment, return or hardware defect rates.
 
+Compare similar events across slots in one completed batch with
+`uv run altruist-tester batch-review runs/batch_ID`. This offline command
+reads the batch summary and each worker's `events.jsonl`. It prints the
+nearest pair of host receipt times per signal, with UTC timestamps and a
+delta. It leaves all verdicts and files unchanged. See the
+[event comparison procedure](docs/raspberry-pi-24h-runbook.md#checking-network-results).
+
 Read the technical verdict and the operator decision together. The original
 findings and exit codes remain in effect. A transport problem can produce
 technical FAIL with a request to repeat that slot. A WARN can still block it.
