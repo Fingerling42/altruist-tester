@@ -194,8 +194,7 @@ def _format_optional_path(path: Path | None) -> str:
     return str(path)
 
 
-def _format_batch_identity(port: Path, port_infos: list[SerialPortInfo]) -> str:
-    identity = detect_device_identity(port, port_infos=port_infos)
+def _format_batch_identity(identity: DeviceIdentity) -> str:
     if identity.device_id is None and identity.usb_serial is None:
         return "<not detected>"
 
@@ -235,9 +234,13 @@ def _print_batch_dry_run(config: BatchConfig) -> None:
         typer.echo(f"    port: {device.port}")
         typer.echo(f"    port_exists: {port_exists}")
         typer.echo(f"    config: {_format_optional_path(device.effective_config)}")
-        typer.echo(f"    identity: {_format_batch_identity(device.port, port_infos)}")
+        identity = detect_device_identity(
+            device.port,
+            port_infos=port_infos,
+            require_usb_serial=device.expected_mac is not None,
+        )
+        typer.echo(f"    identity: {_format_batch_identity(identity)}")
         if device.expected_mac is not None:
-            identity = detect_device_identity(device.port, port_infos=port_infos)
             actual = normalize_device_id(identity.usb_serial)
             mapping = "UNVERIFIED (USB MAC unavailable)"
             if actual is not None:
@@ -2257,11 +2260,16 @@ def run(
     # point on, hardware failures are part of the run record.
     if not missing_port and not resolved_port.exists():
         missing_port = f"Serial port does not exist: {resolved_port}"
-    # A configured by-id filename can contain a MAC even with the cable unplugged.
+
+    def usb_identity() -> DeviceIdentity:
+        return detect_device_identity(
+            resolved_port,
+            port_infos=list_serial_ports(),
+            require_usb_serial=expected_mac is not None,
+        )
+
     device_identity = (
-        DeviceIdentity(port=str(resolved_port))
-        if missing_port
-        else detect_device_identity(resolved_port, port_infos=list_serial_ports())
+        DeviceIdentity(port=str(resolved_port)) if missing_port else usb_identity()
     )
     artifacts = create_run_artifacts(
         output_dir,
@@ -2318,10 +2326,12 @@ def run(
         fail_capture("missing_serial_port", missing_port)
 
     def verify_expected_usb() -> None:
+        nonlocal device_identity
         if expected_mac is None:
             return
-        observed = detect_device_identity(resolved_port, port_infos=list_serial_ports())
-        actual = normalize_device_id(observed.usb_serial)
+        device_identity = usb_identity()
+        artifacts.device_identity = device_identity.as_dict()
+        actual = device_identity.usb_device_id
         if actual != expected_mac:
             error = SerialIdentityError if mode else serial.SerialException
             raise error(
@@ -2371,6 +2381,10 @@ def run(
     except SerialSettingsError as exc:
         fail_capture("observation_settings", str(exc), exc.details)
     except (serial.SerialException, SerialIdentityError) as exc:
+        if isinstance(exc, SerialIdentityError) and exc.uart_id:
+            artifacts.device_identity = device_identity.with_serial_log_device_id(
+                exc.uart_id
+            ).as_dict()
         reason = (
             "identity_mismatch"
             if isinstance(exc, SerialIdentityError)

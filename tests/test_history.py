@@ -78,6 +78,28 @@ def test_lookup_orders_attempts_once_and_preserves_previous_failure(tmp_path):
     assert "No matching" in history(tmp_path, "123456789abc").output
 
 
+def test_batch_uart_conflict_is_searchable_by_both_macs(tmp_path):
+    p = save(tmp_path, slot="left")
+    data = json.loads(p.read_bytes())
+    device = data["devices"][0]
+    device.update(
+        status="failed",
+        verdict=None,
+        device_id=None,
+        identity_conflicts=[
+            dict(source="usb", device_id=MAC),
+            dict(source="serial_log", device_id=OTHER),
+        ],
+    )
+    device["acceptance"].update(decision="HOLD", reason="identity_mismatch")
+    p.write_text(json.dumps(data))
+    for mac in (MAC, OTHER):
+        result = history(tmp_path, mac)
+        assert result.exit_code == 0
+        assert "HOLD [identity_mismatch]" in result.output
+        assert f"IDENTITY CONFLICT expected={MAC} observed={OTHER}" in result.output
+
+
 def test_running_and_conflicting_attempts_never_supply_pass(tmp_path):
     run = create_run_artifacts(
         tmp_path,

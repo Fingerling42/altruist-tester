@@ -210,6 +210,7 @@ def detect_device_identity(
     port: Path,
     *,
     port_infos: Iterable[SerialPortInfo] = (),
+    require_usb_serial: bool = False,
 ) -> DeviceIdentity:
     """Detect device identity from USB metadata and stable serial symlinks."""
 
@@ -230,10 +231,11 @@ def detect_device_identity(
     usb_serial = port_info.serial_number if port_info is not None else None
     sources = {}
     usb_device_id = normalize_device_id(usb_serial)
-    if usb_device_id is None and by_id is not None:
-        usb_device_id = _path_identity(Path(by_id))
-    if usb_device_id is None:
-        usb_device_id = _path_identity(port)
+    if usb_device_id is None and not require_usb_serial:
+        if by_id is not None:
+            usb_device_id = _path_identity(Path(by_id))
+        if usb_device_id is None:
+            usb_device_id = _path_identity(port)
     if usb_device_id is not None:
         sources["usb"] = usb_device_id
 

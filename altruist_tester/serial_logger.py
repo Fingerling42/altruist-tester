@@ -40,7 +40,11 @@ MAX_SERIAL_LINE_BYTES = 65536
 
 
 class SerialIdentityError(ValueError):
-    """UART identifies a different device from the requested batch target."""
+    """USB or UART identity cannot confirm the requested device."""
+
+    def __init__(self, message: str, *, uart_id: str | None = None):
+        super().__init__(message)
+        self.uart_id = uart_id
 
 
 class SerialReader(Protocol):
@@ -821,7 +825,8 @@ def capture_raw_serial(
             ):
                 raise SerialIdentityError(
                     f"Expected MAC {expected_device_id}, "
-                    f"UART reports {serial_device_id}"
+                    f"UART reports {serial_device_id}",
+                    uart_id=serial_device_id,
                 )
 
             keyword_alerts.extend(
@@ -866,7 +871,8 @@ def capture_raw_serial(
                         ):
                             raise SerialIdentityError(
                                 f"Expected MAC {expected_device_id}, "
-                                f"UART reports {observed_id}"
+                                f"UART reports {observed_id}",
+                                uart_id=observed_id,
                             )
                         if observed_id not in serial_device_ids:
                             serial_device_ids.append(observed_id)

@@ -200,8 +200,10 @@ uv run altruist-tester batch --config pair.toml --previous-batch runs/batch_ID \
    each slot, including failed attempts. Keep complete run and batch folders.
    For an incomplete history inspect the listed directories before drawing
    conclusions. A label, slot name or path alone cannot confirm the MAC.
-   A conflict must be resolved separately. Record the links to all attempts
-   in the unit's final checklist.
+   When the USB and UART IDs conflict, look up each MAC and verify the
+   physical labels and port assignments. A conflicting slot cannot be
+   linked as a retry. Resolve the mismatch before starting a new batch.
+   Record the links to all attempts in the unit's final checklist.
 7. Finish the manual checks and verify the actual release build and first
    start against the approved configuration. Keep incomplete units aside.
    Store the completed record separately from the generated reports.

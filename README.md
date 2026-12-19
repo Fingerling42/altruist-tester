@@ -751,7 +751,11 @@ Generated slots include `expected_mac`. The worker requires matching USB serial
 metadata before and immediately after opening the port; a missing or different
 USB MAC exits with code `2`. If later `ChipId`/`sensor_id` identifies another
 device, capture stops with code `2`, preserving the UART received so far.
-An expected path name alone does not verify identity. USB bridges whose serial
+With an expected MAC, dry-run and capture never derive an observed USB ID
+from the port name. The summary retains the USB identity checked on opening.
+A conflicting UART ID leaves the resolved ID empty. Both source IDs stay in
+the conflict list and either MAC can find the attempt in history.
+USB bridges whose serial
 number is not the device MAC cannot use this check; existing manual TOML and
 `by-path` workflows without `expected_mac` retain their behavior. This validates
 initial identity and subsequent observed UART IDs; reconnect/resume is separate

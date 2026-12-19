@@ -425,17 +425,22 @@ expected_mac = "{MAC}"
     [
         ("release", "HOLD"),
         ("wrong_usb", "HOLD"),
+        ("unknown_usb", "HOLD"),
+        ("changed_usb", "HOLD"),
+        ("wrong_uart", "HOLD"),
         ("disconnect", "RETEST"),
         ("panic", "FAIL"),
         ("mismatch", "HOLD"),
     ],
 )
 def test_run_errors_preserve_exit_and_give_action(monkeypatch, tmp_path, case, action):
-    port = tmp_path / "ttyACM0"
+    port = tmp_path / f"usb-{MAC}-if00"
     port.touch()
     output = tmp_path / "runs"
+    other = "112233445566"
     info = SerialPortInfo(
-        device=str(port), serial_number=MAC if case != "wrong_usb" else "112233445566"
+        device=str(port),
+        serial_number={"unknown_usb": None, "wrong_usb": other}.get(case, MAC),
     )
     monkeypatch.setattr("altruist_tester.cli.list_serial_ports", lambda: [info])
     build = (
@@ -446,13 +451,20 @@ def test_run_errors_preserve_exit_and_give_action(monkeypatch, tmp_path, case, a
         else b"[BUILD] profile=debug model=urban\n"
     )
     lines = [build]
+    if case == "wrong_uart":
+        lines.append(b"ChipId: 11:22:33:44:55:66\n")
     if case in {"panic", "mismatch"}:
         lines.append(b"Kernel panic\n")
     stream = iter(lines)
 
     class Reader:
         def __init__(self, *args, **kwargs):
-            assert case != "wrong_usb"
+            assert case not in ("wrong_usb", "unknown_usb")
+            if case == "changed_usb":
+                monkeypatch.setattr(
+                    "altruist_tester.cli.list_serial_ports",
+                    lambda: [SerialPortInfo(device=str(port), serial_number=other)],
+                )
 
         def __enter__(self):
             return self
@@ -491,8 +503,21 @@ def test_run_errors_preserve_exit_and_give_action(monkeypatch, tmp_path, case, a
     summary = json.loads((run / "summary.json").read_text())
     assert summary["acceptance"]["decision"] == action
     assert "verdict" not in summary
-    if case != "wrong_usb":
+    if case not in ("wrong_usb", "unknown_usb", "changed_usb"):
         assert (run / "serial.log").read_bytes() == b"".join(lines)
+    if case == "unknown_usb":
+        assert summary["device_identity"]["device_id"] is None
+    if case in ("wrong_usb", "changed_usb", "wrong_uart"):
+        if case == "wrong_uart":
+            assert summary["device_identity"]["conflicts"]
+        else:
+            assert summary["device_identity"]["device_id"] == other
+        for mac in (MAC, other):
+            found = CliRunner().invoke(
+                app, ["history", "--runs-dir", str(output), "--mac", mac]
+            )
+            assert found.exit_code == 0
+            assert f"IDENTITY CONFLICT expected={MAC} observed={other}" in found.output
     if case in {"panic", "disconnect", "mismatch"}:
         assert summary["capture_interrupted"]
         assert [f["code"] for f in summary["findings"]] == (

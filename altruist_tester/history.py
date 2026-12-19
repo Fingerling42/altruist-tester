@@ -31,10 +31,13 @@ def _attempt(summary: dict, device: dict, path: Path) -> dict:
     observed = identity.get("device_id")
     if observed is not None:
         observed = parse_mac(observed)
-    conflict = bool(
-        identity.get("identity_conflicts" if batch else "conflicts")
-        or (observed and observed != expected)
-    )
+    conflicts = identity.get("identity_conflicts" if batch else "conflicts")
+    conflict = bool(conflicts or (observed and observed != expected))
+    if conflicts and not observed:
+        # A conflicting USB/UART pair intentionally has no resolved device_id.
+        others = {parse_mac(item["device_id"]) for item in conflicts} - {expected}
+        if len(others) == 1:
+            observed = others.pop()
     model = device["model" if batch else "device_model"]
     slot = device["slot"] if batch else "-"
     if (
