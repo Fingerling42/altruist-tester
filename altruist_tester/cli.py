@@ -1,6 +1,5 @@
 """Command line interface for the Altruist tester."""
 
-import json
 import os
 import shutil
 import signal
@@ -30,6 +29,7 @@ from altruist_tester.artifacts import (
     BatchDeviceArtifacts,
     create_batch_artifacts,
     create_run_artifacts,
+    load_summary,
     utc_now,
 )
 from altruist_tester.batch_generation import generate_batch_toml
@@ -54,6 +54,7 @@ from altruist_tester.config import (
     validate_batch_config,
 )
 from altruist_tester.duration import DurationParseError, parse_duration_seconds
+from altruist_tester.history import read_attempts
 from altruist_tester.identity import detect_device_identity, normalize_device_id
 from altruist_tester.ports import SerialPortInfo, list_serial_ports
 from altruist_tester.progress import read_worker_status, write_worker_status
@@ -518,14 +519,6 @@ def _find_device_summary(output_dir: Path) -> Path | None:
     return candidates[-1]
 
 
-def _load_summary(path: Path) -> dict[str, object]:
-    with path.open(encoding="utf-8") as handle:
-        summary = json.load(handle)
-    if not isinstance(summary, dict):
-        raise ValueError(f"{path.name} must contain an object")
-    return summary
-
-
 def _device_identity_from_summary(summary: dict[str, object]) -> object:
     identity = summary.get("device_identity")
     if isinstance(identity, dict):
@@ -581,7 +574,7 @@ def _collect_device_result(
         summary_error = "summary.json not found"
     else:
         try:
-            summary = _load_summary(summary_path)
+            summary = load_summary(summary_path)
         except (OSError, ValueError) as exc:
             summary_error = f"Could not read summary.json: {exc}"
             summary_path = None
@@ -1644,6 +1637,55 @@ def ports() -> None:
     _print_ports(list_serial_ports())
 
 
+@app.command()
+def history(
+    mac: Annotated[str, typer.Option("--mac", help="Full MAC from the unit label.")],
+    runs_dir: Annotated[
+        Path, typer.Option("--runs-dir", exists=True, file_okay=False, readable=True)
+    ] = DEFAULT_OUTPUT_DIR,
+) -> None:
+    """List acceptance attempts for one unit, oldest first."""
+    try:
+        expected = parse_mac(mac)
+    except ConfigError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--mac") from exc
+    try:
+        attempts, unreadable = read_attempts(runs_dir)
+    except OSError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--runs-dir") from exc
+    typer.echo(f"Acceptance history for {expected}. No shipping authorization.")
+    count = 0
+    for row in attempts:
+        if expected not in (row["expected"], row["observed"]):
+            continue
+        count += 1
+        line = (
+            f"{row['started']} {row['mode']} {row['duration']}s {row['model']} "
+            f"{row['slot']} {row['decision']} [{row['reason']}] "
+            f"technical={row['verdict']}"
+        )
+        if row["conflict"]:
+            line += (
+                f" IDENTITY CONFLICT expected={row['expected']} "
+                f"observed={row['observed']}"
+            )
+        elif not row["observed"]:
+            line += " ID unconfirmed"
+        line += f" {row['path']}"
+        if row["previous"]:
+            line += f" previous={row['previous']}"
+        typer.echo(terminal_text(line))
+    if not count:
+        typer.echo("No matching acceptance attempts found.")
+    for path in unreadable:
+        typer.echo(
+            terminal_text(f"Incomplete history. Check summary in {path.parent}"),
+            err=True,
+        )
+    if unreadable:
+        raise typer.Exit(2)
+
+
 @app.command("batch-generate")
 def batch_generate(
     output: Annotated[
@@ -1727,7 +1769,7 @@ def _retry_slot(config: BatchConfig, slot: str, previous: Path) -> BatchConfig:
             "Select an existing slot in an acceptance batch", param_hint="--retry-slot"
         )
     try:
-        summary = _load_summary(previous / "batch_summary.json")
+        summary = load_summary(previous / "batch_summary.json")
     except (OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc), param_hint="--previous-batch") from exc
     entries = summary.get("devices")
@@ -2107,6 +2149,8 @@ def run(
         duration_seconds=duration_seconds,
         device_identity=device_identity.as_dict(),
         mode=mode,
+        expected_mac=expected_mac,
+        device_model=device_model,
     )
     artifacts.append_event(
         "device_identity_detected",

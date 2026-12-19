@@ -1,0 +1,155 @@
+import json
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from altruist_tester.artifacts import create_run_artifacts
+from altruist_tester.cli import app
+from altruist_tester.history import read_attempts
+
+MAC = "010203040506"
+OTHER = "0123456789AB"
+
+
+def save(root, directory="a", *, slot=None, mac=MAC, **extra):
+    device = dict(
+        expected_mac=mac,
+        status="completed",
+        verdict="PASS_CANDIDATE",
+        acceptance=dict(
+            mode="production",
+            decision="PASS",
+            reason="CAPTURE_COMPLETE",
+            shipment_authorized=False,
+        ),
+    )
+    summary = dict(
+        mode="production",
+        duration_sec=5400,
+        started_at="2026-12-01T10:00:00Z",
+        finished_at="2026-12-01T11:30:00Z",
+    )
+    if slot:
+        device.update(slot=slot, device_id=mac, model="urban")
+        summary.update(batch_id=directory, devices=[device])
+    else:
+        device.update(device_identity=dict(device_id=mac), device_model="urban")
+        summary.update(device)
+    summary.update(extra)
+    path = root / directory / ("batch_summary.json" if slot else "summary.json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(summary))
+    return path
+
+
+def history(root, mac=MAC):
+    return CliRunner().invoke(app, ["history", "--runs-dir", str(root), "--mac", mac])
+
+
+def test_lookup_orders_attempts_once_and_preserves_previous_failure(tmp_path):
+    prior = save(
+        tmp_path,
+        "z",
+        started_at="2026-12-01T08:00:00Z",
+        verdict="FAIL",
+        acceptance=dict(
+            mode="production",
+            decision="FAIL",
+            reason="PANIC",
+            shipment_authorized=False,
+        ),
+        message="private diagnostic",
+    )
+    before = prior.read_bytes()
+    save(tmp_path, "a", slot="left", previous_batch="/old/path/z")
+    save(tmp_path, "a/devices/left/worker")
+    save(tmp_path, "next", mac=OTHER)
+    result = history(tmp_path, "01:02:03:04:05:06")
+    assert result.exit_code == 0, result.output
+    assert result.output.index("FAIL [PANIC]") < result.output.index(
+        "PASS [CAPTURE_COMPLETE]"
+    )
+    assert result.output.count("technical=") == 2
+    assert "previous=z" in result.output and "batch_summary.json" in result.output
+    assert "private diagnostic" not in result.output
+    assert prior.read_bytes() == before
+    assert history(tmp_path, "0506").exit_code == 2
+    assert "No matching" in history(tmp_path, "123456789abc").output
+
+
+def test_running_and_conflicting_attempts_never_supply_pass(tmp_path):
+    run = create_run_artifacts(
+        tmp_path,
+        port=Path("/dev/fake"),
+        baud=115200,
+        duration_input="90m",
+        duration_seconds=5400,
+        mode="production",
+        device_model="urban",
+        expected_mac=MAC,
+    )
+    assert "INCOMPLETE" in history(tmp_path).output
+    assert run.summary_json.is_file()
+    save(
+        tmp_path,
+        device_identity={"device_id": OTHER},
+        acceptance=dict(
+            mode="production",
+            decision="HOLD",
+            reason="IDENTITY_CONFLICT",
+            shipment_authorized=False,
+        ),
+    )
+    for mac in (MAC, OTHER):
+        result = history(tmp_path, mac)
+        assert result.exit_code == 0 and "IDENTITY CONFLICT" in result.output
+        assert "PASS [" not in result.output
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {},
+        {"device_identity": {"device_id": OTHER}},
+        {"acceptance": {"decision": "PASS"}},
+        {"device_model": []},
+        {"started_at": "invalid"},
+    ],
+)
+def test_bad_files_preserve_known_attempts_and_signal_incomplete(tmp_path, bad):
+    save(tmp_path, "a", slot="slot\x1b[2J")
+    path = save(tmp_path, "b", **bad)
+    if not bad:
+        path.write_text("{")
+    result = history(tmp_path)
+    assert result.exit_code == 2, result.output
+    assert "Incomplete history" in result.output and "slot [2J" in result.output
+    assert result.output.count("PASS [") == 1
+
+
+def test_history_skips_nonmode_and_reports_lost_summary(tmp_path):
+    (tmp_path / "batch_2026-12-01T00-00-00Z").mkdir()
+    path = save(tmp_path, "legacy")
+    path.write_text('{"status":"completed"}')
+    rows, errors = read_attempts(tmp_path)
+    assert not rows and len(errors) == 1 and "batch_" in str(errors[0])
+
+
+def test_undecided_batch_requires_explicit_mac(tmp_path):
+    p = save(tmp_path, "batch_1", slot="urban-010203040506", finished_at=None)
+    data = json.loads(p.read_bytes())
+    del data["devices"][0]["expected_mac"]
+    p.write_text(json.dumps(data))
+    result = history(tmp_path)
+    assert result.exit_code == 2 and "Incomplete history" in result.output
+    assert "technical=" not in result.output
+
+
+def test_unreadable_slot_does_not_hide_other_failures(tmp_path):
+    p = save(tmp_path, slot="a")
+    data = json.loads(p.read_bytes())
+    data["devices"].append(None)
+    p.write_text(json.dumps(data))
+    rows, errors = read_attempts(tmp_path)
+    assert [r["expected"] for r in rows] == [MAC] and errors == [p]

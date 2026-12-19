@@ -183,6 +183,20 @@ The current config supplies the port and profile. A new complete capture starts
 in a separate directory. Its batch report and summary link to the previous
 batch via `previous_batch`. Earlier decisions remain open for review.
 
+Find every recorded acceptance attempt for a label in one output directory.
+
+```bash
+uv run altruist-tester history --mac 01:02:03:04:05:06 --runs-dir runs
+```
+
+The read-only search lists standalone runs and batch slots in start order.
+It reads immediate child summaries, skipping nested workers and runs without
+a mode. It displays the technical verdict, operator action, reason and the
+summary path. Review conflicts under both the expected and observed MAC.
+INCOMPLETE means there is no final summary. Missing or damaged entries
+produce a warning and exit 2 alongside any readable results. Exit 0 means
+the search completed, including an empty search. No attempt clears another.
+
 Read the technical verdict and the operator decision together. The original
 findings and exit codes remain in effect. A transport problem can produce
 technical FAIL with a request to repeat that slot. A WARN can still block it.

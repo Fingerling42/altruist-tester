@@ -178,6 +178,15 @@ uv run altruist-tester batch --config pair.toml --previous-batch runs/batch_ID \
   --retry-slot urban-010203040506 --dry-run
 ```
 
+6. Look up the full MAC from the label with
+   `uv run altruist-tester history --mac 01:02:03:04:05:06 --runs-dir runs`.
+   Repeat for each output directory used. Check the original reports for
+   each slot, including failed attempts. Keep complete run and batch folders.
+   For an incomplete history inspect the listed directories before drawing
+   conclusions. A label, slot name or path alone cannot confirm the MAC.
+   A conflict must be resolved separately. Record the links to all attempts
+   in the unit's final checklist.
+
 ## Checking network results
 
 Compare `map_sends` across slots. Check CPS and legacy attempts, HTTP

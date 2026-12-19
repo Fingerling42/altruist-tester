@@ -11,11 +11,19 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO
 
-from altruist_tester.config import BatchConfig, BatchDeviceConfig
+from altruist_tester.config import BatchConfig, BatchDeviceConfig, parse_mac
 from altruist_tester.samples import SensorSample, SensorSampleRecord
 
 ARTIFACT_FILENAMES = ("serial.log", "events.jsonl", "samples.jsonl")
 _RUN_ID_SAFE_RE = re.compile(r"[^A-Za-z0-9_.-]+")
+
+
+def load_summary(path: Path) -> dict[str, Any]:
+    with path.open(encoding="utf-8") as handle:
+        summary = json.load(handle)
+    if not isinstance(summary, dict):
+        raise ValueError(f"{path.name} must contain an object")
+    return summary
 
 
 def utc_now() -> datetime:
@@ -540,6 +548,8 @@ class RunArtifacts:
     duration_seconds: int
     device_identity: dict[str, Any] | None = None
     mode: str | None = None
+    expected_mac: str | None = None
+    device_model: str | None = None
     serial_log: Path = field(init=False)
     events_jsonl: Path = field(init=False)
     samples_jsonl: Path = field(init=False)
@@ -635,7 +645,15 @@ class RunArtifacts:
             "baud": self.baud,
             "duration": self.duration_input,
             "duration_sec": self.duration_seconds,
-            **({"mode": self.mode} if self.mode else {}),
+            **(
+                {
+                    "mode": self.mode,
+                    "expected_mac": self.expected_mac,
+                    "device_model": self.device_model,
+                }
+                if self.mode
+                else {}
+            ),
             "artifacts": {
                 "serial_log": str(self.serial_log),
                 "events_jsonl": str(self.events_jsonl),
@@ -785,6 +803,11 @@ def _batch_device_summary(device_artifacts: BatchDeviceArtifacts) -> dict[str, A
     return {
         "slot": device.slot,
         "slot_dir": str(device_artifacts.output_dir),
+        **(
+            {"expected_mac": parse_mac(device.expected_mac)}
+            if device.expected_mac
+            else {}
+        ),
         "port": str(device.port),
         "model": device.model,
         "config": str(device.effective_config) if device.effective_config else None,
@@ -1089,6 +1112,8 @@ def create_run_artifacts(
     device_identity: dict[str, Any] | None = None,
     started_at: datetime | None = None,
     mode: str | None = None,
+    expected_mac: str | None = None,
+    device_model: str | None = None,
 ) -> RunArtifacts:
     """Create and initialize the artifact directory for one run.
 
@@ -1109,6 +1134,8 @@ def create_run_artifacts(
     artifacts = RunArtifacts(
         run_id=run_dir.name,
         mode=mode,
+        expected_mac=expected_mac,
+        device_model=device_model,
         run_dir=run_dir,
         started_at=started_at,
         port=port,

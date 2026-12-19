@@ -541,6 +541,12 @@ config = "{PROFILE}"
     summary = json.loads((retry / "batch_summary.json").read_bytes())
     assert summary["previous_batch"] == str(batch)
     assert summary["acceptance_counts"] == {"RETEST": 1}
+    history = runner.invoke(
+        app, ["history", "--runs-dir", str(output), "--mac", "010203040507"]
+    )
+    assert history.exit_code == 0, history.output
+    assert "RETEST [INCOMPLETE_WORKER]" in history.output
+    assert f"previous={batch.name}" in history.output
     assert str(batch) in (retry / "batch_report.txt").read_text()
     assert (batch / "batch_summary.json").read_bytes() == before
 
