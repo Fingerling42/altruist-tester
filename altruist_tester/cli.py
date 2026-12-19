@@ -630,6 +630,7 @@ def _collect_device_result(
         "finding_messages": _finding_messages(summary),
         "failed_checks": failed_checks,
         "upload_health": summary.get("upload_health"),
+        "map_sends": summary.get("map_sends"),
         "subsystem_health": summary.get("subsystem_health"),
         "sd_diagnostics": summary.get("sd_diagnostics"),
         "sensor_presence": summary.get("sensor_presence"),
@@ -667,6 +668,8 @@ def _device_identity_value(device_result: dict[str, object], field: str) -> obje
 
 
 def _batch_device_entry(device_result: dict[str, object]) -> dict[str, object]:
+    channels = (device_result.get("upload_health") or {}).get("channels", {})
+    datalog = channels.get("datalog") or {}
     return {
         "slot": device_result.get("slot"),
         "model": device_result.get("model"),
@@ -698,6 +701,10 @@ def _batch_device_entry(device_result: dict[str, object]) -> dict[str, object]:
         "snapshot_counts": device_result.get("snapshot_counts"),
         "measurement_coverage": device_result.get("measurement_coverage"),
         "startup": device_result.get("startup"),
+        "map_sends": device_result.get("map_sends"),
+        "datalog": {
+            k: datalog[k] for k in ("attempts", "successes", "failures") if k in datalog
+        },
         "gas_probe": device_result.get("gas_probe"),
         "sd_diagnostics": device_result.get("sd_diagnostics"),
         "failure_kind": device_result.get("failure_kind"),
@@ -2255,6 +2262,7 @@ def run(
         partial = {
             "capture_interrupted": True,
             "startup": startup,
+            "map_sends": stats.upload_stats.map_sends.as_dict(),
             "serial_lines_read": stats.lines_read,
             "serial_bytes_read": stats.bytes_read,
             "serial_capture_started_at": stats.capture_started_at,
@@ -2342,6 +2350,7 @@ def run(
         "rules": rules,
         **reports.as_dict(),
         "upload_stats": stats.upload_stats.as_dict(),
+        "map_sends": stats.upload_stats.map_sends.as_dict(),
         "device_identity": final_device_identity,
     }
     if mode:

@@ -178,6 +178,18 @@ uv run altruist-tester batch --config pair.toml --previous-batch runs/batch_ID \
   --retry-slot urban-010203040506 --dry-run
 ```
 
+## Checking network results
+
+Compare `map_sends` across slots. Check CPS and legacy attempts, HTTP
+codes, interrupted sequences and fallback successes. Keep datalog separate.
+For unclassified events verify the debug build and UART continuity. For
+401/403 check time, endpoint and authorization. For repeated 5xx responses
+across devices compare UTC timestamps in `events.jsonl` and check the service
+before isolating a unit. A successful fallback leaves the failed route open
+for review. To verify actual delivery, locate a new reading for this device
+in the intended service during this run. Keep that evidence separate from
+the transport report. The configured upload rules still apply per outcome.
+
 ## Start a 24-hour Run
 
 Create a dedicated artifact directory:

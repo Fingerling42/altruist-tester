@@ -100,6 +100,25 @@ def _acceptance_coverage(details: dict[str, Any]) -> Iterator[str]:
     yield "Check separately: SD contents if fitted, local Wi-Fi, controls and release."
 
 
+def _map_lines(sends: dict | None) -> Iterator[str]:
+    if not sends:
+        return
+    if sends["routes"]:
+        yield (
+            f"Map sequences: {sends['successes']} HTTP successes "
+            f"({sends['fallback_successes']} via fallback), "
+            f"{sends['failures']} failed, "
+            f"{sends['incomplete']} incomplete. Map visibility unverified."
+        )
+    for route, row in sorted(sends["routes"].items()):
+        yield (
+            f"Map {route}: {row['attempt']} attempts, {row['success']} successes, "
+            f"{row['failure']} failures, HTTP {row['http'] or 'n/a'}"
+        )
+    if sends["unclassified_events"]:
+        yield f"Unclassified Map events: {sends['unclassified_events']}"
+
+
 def _startup_line(startup: dict) -> str:
     return (
         f"Startup: {startup['status']}, BOOT {startup['boot']}, "
@@ -264,6 +283,7 @@ def _append_final_report_details(lines: list[str], details: dict[str, Any]) -> N
     boot_reset = details.get("boot_reset") or {}
     if startup := details.get("startup"):
         lines.append(_startup_line(startup))
+    lines.extend(_map_lines(details.get("map_sends")))
     if isinstance(boot_reset, dict):
         last_boot = boot_reset.get("last_boot_event")
         last_boot_context = last_boot if isinstance(last_boot, dict) else {}
@@ -869,6 +889,12 @@ def _append_batch_report_device_details(
             lines.append(f"    - {source}: {device_id}")
     if startup := device.get("startup"):
         lines.append(f"  {_startup_line(startup)}")
+    lines.extend(f"  {line}" for line in _map_lines(device.get("map_sends")))
+    if datalog := device.get("datalog"):
+        lines.append(
+            f"  Datalog: {datalog.get('attempts')} attempts, "
+            f"{datalog.get('successes')} successes, {datalog.get('failures')} failures"
+        )
     lines.extend(f"  {line}" for line in _snapshot_lines(device.get("snapshot_counts")))
     lines.extend(
         f"  {line}" for line in _measurement_lines(device.get("measurement_coverage"))

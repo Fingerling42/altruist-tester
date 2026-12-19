@@ -228,6 +228,29 @@ results sharing a sequence number are not merged across transport attempts.
 these events only for failed probes; successful GETs remain in verbose Map logs.
 A zero counter therefore does not mean that no health GET was performed.
 
+`map_sends` adds a separate view of debug CONNECTIVITY events. Routes are
+explicitly marked `route=cps` (protobuf), `route=legacy` (JSON/CSV) or
+`route=shared` (failure before route selection). Match on the unsigned
+32-bit `seq`. For example, the following transaction records one failed
+attempt and one successful attempt for a single send.
+
+```text
+[CONNECTIVITY] attempt channel=sensors-connectivity seq=12 route=cps region=global host=example.host
+[CONNECTIVITY] failed channel=sensors-connectivity seq=12 route=cps final=0 reason=http_error host=example.host code=500
+[CONNECTIVITY] attempt channel=sensors-connectivity seq=12 route=legacy region=global host=backup.host
+[CONNECTIVITY] success channel=sensors-connectivity seq=12 route=legacy region=global host=backup.host code=200
+```
+
+`final=0` means the CPS failure allows fallback. A final failure carries
+`final=1`, including local failures that precede an attempt. A confirmed
+HTTP success requires an attempt on the same route and sequence followed
+by success with code 200–208. The fallback count is a subset of successes.
+Missing or contradictory outcomes leave the sequence incomplete. Untagged
+events and regressed sequence numbers are counted separately. No route is
+inferred from a host, PAYLOAD, PROTO or HTTP status code alone. A route's
+raw event counts can include orphan outcomes. Missing entire sequences
+cannot be reconstructed from this summary.
+
 ## Runtime keyword alerts
 
 Only these complete EPD maintenance lines are exempt from WATCHDOG matching

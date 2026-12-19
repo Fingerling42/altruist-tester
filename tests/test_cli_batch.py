@@ -940,6 +940,31 @@ def test_batch_report_lists_all_device_findings(monkeypatch, tmp_path):
                         "SDS": {"first_seq": 2, "received": 15, "missed": 1}
                     }
                 },
+                "map_sends": {
+                    "routes": {
+                        "legacy": {
+                            "attempt": 2,
+                            "failure": 0,
+                            "success": 2,
+                            "http": {"200": 2},
+                        }
+                    },
+                    "successes": 2,
+                    "fallback_successes": 0,
+                    "failures": 0,
+                    "incomplete": 0,
+                    "unclassified_events": 0,
+                },
+                "upload_health": {
+                    "channels": {
+                        "datalog": {
+                            "attempts": 1,
+                            "failures": 1,
+                            "successes": 0,
+                            "last_reason": "unverified response",
+                        }
+                    }
+                },
                 "measurement_coverage": {
                     "slow": {"SDS.P1": {"fresh": 17, "nominal": 18, "percent": 94.4}},
                     "recovery": {
@@ -983,6 +1008,13 @@ def test_batch_report_lists_all_device_findings(monkeypatch, tmp_path):
     assert summary["devices"][0]["snapshot_counts"]["SDS"]["missed"] == 1
     assert "SDS UART snapshots: 15 received, 1 missed, first seq 2" in report
     assert "17/18 (94.4%) fresh per metric" in report
+    assert "Map legacy: 2 attempts, 2 successes" in report
+    assert "Datalog: 1 attempts, 0 successes, 1 failures" in report
+    assert summary["devices"][0]["datalog"] == {
+        "attempts": 1,
+        "successes": 0,
+        "failures": 1,
+    }
     assert "SDS.main: 1 failed cycle(s) (timeout, 0 unseen)" in report
     assert "recovery at 1223456 ms, 3 consecutive timely readings" in report
     assert "750 good blocks, 0 failed, 1 full windows, min rate 2.50 Hz" in report

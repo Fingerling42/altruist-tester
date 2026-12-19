@@ -402,10 +402,14 @@ without readable measurements exits 2 as an unsuitable USB acceptance
 configuration. `[PROTO]` is envelope-construction metadata and cannot substitute
 for readings.
 
-Current CONNECTIVITY statistics combine legacy JSON and protobuf HTTP results.
-They cannot prove which route succeeded, CPS finalization, or frontend
-visibility. Cloud HTTP `202` confirms ingress after Kafka acknowledgment.
-Route-specific acceptance is not supported. C3 uses legacy uplink only.
+Configured CONNECTIVITY checks count individual outcomes across both routes.
+Read `map_sends` in run and batch reports for separate CPS and legacy
+attempts, HTTP codes and the final outcome per observed sequence. A failed
+CPS attempt followed by a successful legacy POST counts as a fallback success.
+The failed attempt remains in the configured checks. Untagged events cannot
+identify the route. Datalog has separate counters. Cloud HTTP `202` confirms
+ingress after Kafka acknowledgment. Check final storage and map visibility
+independently. Route-specific acceptance is not enabled. C3 uses legacy uplink only.
 
 Insight BME680 JSON includes `voc_ppb`, VOC index, level, daily spike count,
 and gas resistance/baseline. Numeric values are preserved, while text

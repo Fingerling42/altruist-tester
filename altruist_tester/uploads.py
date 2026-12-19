@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 
 from altruist_tester.parsers.upload_events import UploadChannel, UploadEvent
@@ -120,6 +121,87 @@ class UploadChannelStats:
 
 
 @dataclass(slots=True)
+class MapSends:
+    """Keep route evidence separate from configured per-attempt upload rules."""
+
+    routes: dict[str, dict] = field(default_factory=dict)
+    unclassified_events: int = 0
+    _outcomes: Counter = field(default_factory=Counter)
+    _seq: int | None = None
+    _attempt: str | None = None
+    _fallback: bool = False
+    _result: str | None = None
+
+    def append(self, event: UploadEvent) -> None:
+        fields = event.raw_fields or {}
+        route = fields.get("route")
+        seq = event.sequence
+        if route not in {"legacy", "cps", "shared"} or seq is None:
+            self.unclassified_events += 1
+            return
+        if self._seq is not None and seq < self._seq:
+            self.unclassified_events += 1
+            return
+        if seq != self._seq:
+            if self._seq is not None:
+                self._outcomes[self._result or "incomplete"] += 1
+            self._seq = seq
+            self._attempt = self._result = None
+            self._fallback = False
+        row = self.routes.setdefault(
+            route, dict(attempt=0, success=0, failure=0, http={})
+        )
+        row[event.status] += 1
+        code = fields.get("code", "")
+        http = (
+            len(code) == 3
+            and code.isascii()
+            and code.isdigit()
+            and "100" <= code < "600"
+        )
+        if http:
+            row["http"][code] = row["http"].get(code, 0) + 1
+        # A second outcome or mismatched attempt makes this sequence ambiguous.
+        if (
+            self._result
+            or (self._fallback and route != "legacy")
+            or ("final" in fields and event.status != "failure")
+        ):
+            self._result = "incomplete"
+        elif event.status == "attempt":
+            if self._attempt or route == "shared":
+                self._result = "incomplete"
+            self._attempt = route
+        elif self._attempt not in (None, route):
+            self._result = "incomplete"
+        elif event.status == "success":
+            if self._attempt != route or not http or not "200" <= code <= "208":
+                self._result = "incomplete"
+            else:
+                self._result = "fallback_success" if self._fallback else "success"
+        elif fields.get("final") == "1":
+            self._result = "failure"
+        elif fields.get("final") == "0" and route == "cps":
+            self._attempt = None
+            self._fallback = True
+        else:
+            self._result = "incomplete"
+
+    def as_dict(self) -> dict:
+        counts = self._outcomes.copy()
+        if self._seq is not None:
+            counts[self._result or "incomplete"] += 1
+        return {
+            "routes": self.routes,
+            "successes": counts["success"] + counts["fallback_success"],
+            "fallback_successes": counts["fallback_success"],
+            "failures": counts["failure"],
+            "incomplete": counts["incomplete"],
+            "unclassified_events": self.unclassified_events,
+        }
+
+
+@dataclass(slots=True)
 class UploadStats:
     """Upload delivery counters for all supported channels."""
 
@@ -128,11 +210,14 @@ class UploadStats:
             channel: UploadChannelStats(channel) for channel in UPLOAD_CHANNELS
         }
     )
+    map_sends: MapSends = field(default_factory=MapSends)
 
     def append(self, event: UploadEvent) -> None:
         """Add one parsed upload event."""
 
         self.channels[event.channel].append(event)
+        if event.channel == "connectivity" and not event.is_health_check:
+            self.map_sends.append(event)
 
     def channel(self, name: UploadChannel) -> UploadChannelStats:
         """Return stats for one upload channel."""

@@ -16,7 +16,7 @@ UploadStatus = Literal["attempt", "success", "failure"]
 
 _CONNECTIVITY_RE = re.compile(
     r"^\[CONNECTIVITY\]\s+(?P<status>attempt|success|failed)\s+"
-    r"channel=sensors-connectivity\s+seq=(?P<sequence>\d+)"
+    r"channel=sensors-connectivity\s+seq=(?P<sequence>[0-9]{1,10})"
     r"(?:\s+(?P<fields>.+?))?\s*$"
 )
 
@@ -69,6 +69,9 @@ def _format_fields(
 
 
 def _parse_connectivity_event(match: re.Match[str]) -> UploadEvent | None:
+    sequence = int(match.group("sequence"))
+    if sequence > 0xFFFFFFFF:
+        return None
     fields = parse_key_value_fields(match.group("fields") or "")
     status = match.group("status")
     target = fields.get("host")
@@ -77,11 +80,13 @@ def _parse_connectivity_event(match: re.Match[str]) -> UploadEvent | None:
         reason = fields.get("reason")
         if not reason:
             return None
-        details = _format_fields(fields, exclude=frozenset({"host", "reason"}))
+        details = _format_fields(
+            fields, exclude=frozenset({"host", "reason", "route", "final"})
+        )
         return UploadEvent(
             channel="connectivity",
             status="failure",
-            sequence=int(match.group("sequence")),
+            sequence=sequence,
             target=target,
             reason=f"{reason} {details}" if details else reason,
             raw_fields=fields,
@@ -90,9 +95,9 @@ def _parse_connectivity_event(match: re.Match[str]) -> UploadEvent | None:
     return UploadEvent(
         channel="connectivity",
         status=status,
-        sequence=int(match.group("sequence")),
+        sequence=sequence,
         target=target,
-        reason=_format_fields(fields, exclude=frozenset({"host"})),
+        reason=_format_fields(fields, exclude=frozenset({"host", "route", "final"})),
         raw_fields=fields,
     )
 

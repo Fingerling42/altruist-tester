@@ -26,6 +26,97 @@ def test_check_upload_health_skips_disabled_channels():
     assert report.findings == ()
 
 
+def _map_event(status, seq, fields):
+    event = parse_upload_event(
+        f"[CONNECTIVITY] {status} channel=sensors-connectivity seq={seq} {fields}"
+    )
+    assert event is not None
+    return event
+
+
+def test_fallback_is_one_send_with_two_distinct_transport_results():
+    failure = _map_event("failed", 12, "route=cps final=0 reason=http_error code=500")
+    assert failure.reason == "http_error code=500"
+    assert failure.raw_fields["route"] == "cps"
+    stats = _stats(
+        _map_event("attempt", 12, "route=cps host=test"),
+        failure,
+        _map_event("failed", 12, "stage=health reason=health_get_failed code=-1"),
+        UploadEvent("datalog", "failure", reason="rpc_error"),
+        _map_event("attempt", 12, "route=legacy host=test"),
+        _map_event("success", 12, "route=legacy code=200"),
+    )
+    assert stats.map_sends.as_dict() == {
+        "routes": {
+            "cps": {"attempt": 1, "success": 0, "failure": 1, "http": {"500": 1}},
+            "legacy": {"attempt": 1, "success": 1, "failure": 0, "http": {"200": 1}},
+        },
+        "successes": 1,
+        "fallback_successes": 1,
+        "failures": 0,
+        "incomplete": 0,
+        "unclassified_events": 0,
+    }
+    assert stats.channel("datalog").failures == 1
+    assert stats.channel("connectivity").health_checks == 1
+    assert stats.channel("connectivity").success_rate == 0.5
+    assert (
+        check_upload_health(
+            stats, connectivity=UploadChannelConfig(mode="required")
+        ).status
+        == "fail"
+    )
+    stats.append(
+        _map_event("failed", 13, "route=shared final=1 reason=time_not_synced")
+    )
+    stats.append(_map_event("failed", 14, "route=cps final=0 reason=payload_empty"))
+    assert stats.map_sends.as_dict()["incomplete"] == 1
+    stats.append(
+        _map_event("failed", 14, "route=legacy final=1 reason=no_server_available")
+    )
+    assert stats.map_sends.as_dict()["incomplete"] == 0
+    assert stats.map_sends.as_dict()["failures"] == 2
+    assert stats.map_sends.as_dict()["fallback_successes"] == 1
+
+
+@pytest.mark.parametrize(
+    "route,code,success",
+    [("cps", "202", 1), ("cps", "403", 0), ("legacy", "200", 0), ("cps", "oops", 0)],
+)
+def test_map_success_needs_matching_attempt_and_http_code(route, code, success):
+    stats = _stats(
+        _map_event("attempt", 5, "route=cps"),
+        _map_event("success", 5, f"route={route} code={code}"),
+    )
+    assert stats.map_sends.as_dict()["successes"] == success
+    stats.append(_map_event("success", 5, f"route={route} code={code}"))
+    assert stats.map_sends.as_dict()["incomplete"] == 1
+    assert stats.map_sends.as_dict()["successes"] == 0
+
+
+def test_map_missing_fallback_and_untagged_events_are_unproven():
+    stats = _stats(
+        _map_event("failed", 1, "route=cps final=0 reason=http_error code=401"),
+        _map_event("attempt", 2, "route=legacy"),
+        _map_event("success", 2, "route=legacy code=200"),
+        _map_event("attempt", 3, "route=cps"),
+        _map_event("success", 4, "route=cps code=202"),
+        _map_event("success", 5, "host=cloud code=202"),
+        _map_event("success", 6, "route=other code=200"),
+        _map_event("attempt", 2, "route=cps"),
+    )
+    result = stats.map_sends.as_dict()
+    assert result["successes"] == 1 and result["fallback_successes"] == 0
+    assert result["incomplete"] == 3 and result["unclassified_events"] == 3
+    for bad in ["4294967296", "0" * 4500]:
+        assert (
+            parse_upload_event(
+                f"[CONNECTIVITY] attempt channel=sensors-connectivity seq={bad}"
+            )
+            is None
+        )
+
+
 def test_check_upload_health_warns_for_optional_channel_failures():
     report = check_upload_health(
         _stats(
