@@ -10,7 +10,7 @@ from altruist_tester.sensor_acceptance import (
     check_observation_cadence,
     measurement_coverage,
 )
-from altruist_tester.sensor_contract import METRICS
+from altruist_tester.sensor_contract import METRICS, VOC_ESTIMATES
 from altruist_tester.sensor_observations import (
     SensorObservationTracker,
     observation_findings,
@@ -35,6 +35,93 @@ def slow(sensor="BME280", *, at=1000, seq=1):
     for m in data[sensor].values():
         m["observation"].update(seq=seq, measured_ms=at)
     return data
+
+
+def gas_cycle(seq, voc="updated", calculated=1):
+    data = slow("BME680", at=1000 + (seq - 1) * 300000, seq=seq)
+    meta = data["_observations"]
+    meta["gas_reading"] = dict(status=0xB0, resistance="1", error=0, voc=voc)
+    for name in VOC_ESTIMATES:
+        item = data["BME680"][name]
+        obs = item["observation"]
+        obs.update(seq=calculated)
+        if not calculated:
+            item["value"] = None
+            obs.update(state="warming", measured_ms=None)
+        elif voc != "updated":
+            obs.update(state="waiting", measured_ms=meta["time_ms"] - 300000)
+    return data
+
+
+def test_gas_warmup_and_cached_cooling_never_count_as_calculations():
+    tracker = SensorObservationTracker(capture_started_at=START)
+    assert len(feed(tracker, gas_cycle(1, "warming", 0))) == 6
+    ready = gas_cycle(2)
+    assert len(feed(tracker, ready, 300)) == 9
+    ready["_observations"].update(snapshot_seq=3, time_ms=302000)
+    assert not feed(tracker, ready, 301)
+    cooling = gas_cycle(3, "cooling")
+    cooling["_observations"]["snapshot_seq"] = 4
+    assert len(feed(tracker, cooling, 600)) == 6
+    fresh = gas_cycle(4, calculated=2)
+    fresh["_observations"]["snapshot_seq"] = 5
+    assert len(feed(tracker, fresh, 900)) == 9
+    assert measurement_coverage(tracker.as_dict(), 900)["gas_readings"] == dict(
+        updated=2, warming=1, cooling=1, unavailable=0, initial_wait=1
+    )
+    assert {f.metric: f.samples_count for f in cadence(tracker, 900).findings} == {
+        name: 2 if name in VOC_ESTIMATES else 4 for name in METRICS["BME680"]
+    }
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"status": 0xA0},
+        {"status": 0x90},
+        {"status": 0x80},
+        {"status": 256},
+        {"status": True},
+        {"resistance": "0"},
+        {"resistance": 2},
+        {"resistance": 1.0},
+        {"error": 1},
+        {"error": False},
+        {"voc": "unavailable"},
+        {"voc": "warming"},
+        {"voc": []},
+    ],
+)
+def test_gas_success_requires_driver_evidence(bad):
+    data = gas_cycle(1)
+    data["_observations"]["gas_reading"].update(bad)
+    event, samples = SensorObservationTracker().feed(json.dumps(data), START)
+    assert event.get("invalid_reason") and not samples
+
+
+@pytest.mark.parametrize(
+    "case", ["missing", "resistance_seq", "voc_seq", "cached", "same_cycle"]
+)
+def test_gas_identity_conflict_rejects_entire_snapshot(case):
+    tracker = SensorObservationTracker(capture_started_at=START)
+    feed(tracker, gas_cycle(1))
+    data = gas_cycle(2, calculated=2)
+    meta = data["_observations"]
+    if case == "missing":
+        del meta["gas_reading"]
+    elif case == "resistance_seq":
+        data["BME680"]["gas_resistance"]["observation"]["seq"] = 1
+    elif case == "voc_seq":
+        data["BME680"]["voc_ppb"]["observation"]["seq"] = 1
+    elif case == "cached":
+        data = gas_cycle(2, calculated=1)
+    else:
+        data = gas_cycle(1)
+        data["_observations"].update(snapshot_seq=2, time_ms=2000)
+        data["_observations"]["gas_reading"]["status"] = 0x31
+    event, samples = tracker.feed(json.dumps(data), START + timedelta(seconds=300))
+    assert event.get("invalid_reason") and not samples
+    assert measurement_coverage(tracker.as_dict(), 900)["gas_readings"]["updated"] == 1
 
 
 def results(tracker, seconds=0):

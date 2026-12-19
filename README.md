@@ -138,6 +138,15 @@ only for an explicit probe-only channel. A full measurement capture can
 verify dBA values, signal timing and failed blocks. A controlled sound test
 and microphone calibration are separate checks.
 
+Use `configs/insight.example.toml` for full BME680 measurements.
+Check `measurement_coverage.gas_readings` for fresh valid conversions and
+the number of new VOC calculations. A full Insight mode PASS needs at least
+three calculations with gas evidence. Warmup and cooling do not advance the
+estimate. When only the first estimate is late and the firmware explicitly
+reports waiting, the operator sees HOLD (`VOC_INITIAL_WAIT`). The technical
+cadence failure and exit code remain. A subsequent failing gap or independent
+sensor failure still requires investigation as FAIL.
+
 Start production with `--wait-port` before applying power. A production PASS
 requires a stable or testing debug BUILD and `startup.status = power_on`.
 The tester matches the one-time BOOT to HEALTH by boot counter, reset reason,
@@ -425,8 +434,9 @@ from that scale.
   checks once enough samples are present. Pollution events are not required.
 - Zero values are valid. UART snapshots cannot establish ABC baseline readiness
   or warmup completion because capture may start late or miss readings.
-- `voc_level=-1` means unavailable VOC due to an invalid gas reading, rather
-  than warmup. It produces a range WARN, even if later readings recover.
+- `voc_level=-1` means unavailable VOC. A sampled -1 produces a range WARN,
+  even if later readings recover. During initial wait, full measurements
+  have null estimates until the first calculation.
 - The daily counter can remain unchanged, saturate, increase, or decrease.
   Firmware resets it by its local calendar date and persists it on SPIFFS;
   a reboot may restore it. The tester does not enforce monotonicity or infer

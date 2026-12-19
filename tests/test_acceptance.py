@@ -173,6 +173,59 @@ def test_gas_physical_evidence_does_not_authorize_voc(status):
     )
 
 
+@pytest.mark.parametrize("cycles", [None, 0, 2, 3])
+def test_insight_pass_requires_confirmed_gas_cycles(cycles):
+    details = capture()
+    details["sensor_observations"]["sensors"][0]["model"] = "insight"
+    details["firmware_build"]["last_build_event"]["model"] = "insight"
+    if cycles is not None:
+        details["measurement_coverage"] = {"gas_readings": {"updated": cycles}}
+    result = assess_capture("production", "insight", MAC, details)
+    assert result["decision"] == ("PASS" if cycles == 3 else "HOLD")
+    assert not result["shipment_authorized"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["initial", "subsequent", "physical", "gap", "budget", "resistance", "spikes"],
+)
+def test_deferred_first_voc_estimate_does_not_hide_device_failures(case):
+    reasons = [("fail", "sensor_cadence", "SENSOR_CADENCE_BME680_VOC_PPB_FAIL")]
+    if case == "budget":
+        reasons.append(BUDGET)
+    elif case in {"resistance", "spikes"}:
+        metric = "GAS_RESISTANCE" if case == "resistance" else "VOC_SPIKES_TODAY"
+        reasons.append(
+            ("fail", "sensor_cadence", f"SENSOR_CADENCE_BME680_{metric}_FAIL")
+        )
+    details = capture(*reasons)
+    details["sensor_observations"]["sensors"][0]["model"] = "insight"
+    details["firmware_build"]["last_build_event"]["model"] = "insight"
+    details["measurement_coverage"] = {
+        "gas_readings": {
+            "updated": 3,
+            "initial_wait": int(case != "subsequent"),
+            "unavailable": int(case == "physical"),
+        }
+    }
+    details["sensor_cadence"] = {
+        "findings": [
+            dict(
+                sensor="BME680",
+                metric="voc_ppb",
+                status="fail",
+                max_gap_seconds=900 if case == "gap" else 300,
+                fail_after_seconds=900,
+            )
+        ]
+    }
+    result = assess_capture("production", "insight", MAC, details)
+    assert result["decision"] == ("HOLD" if case == "initial" else "FAIL")
+    if case == "initial":
+        assert result["reason"] == "VOC_INITIAL_WAIT"
+    assert details["verdict"] == "FAIL"
+
+
 def test_sd_command_warning_needs_review_even_after_csv_write():
     details = capture()
     details["sd_diagnostics"] = {"command_errors": 1, "csv_writes": 1}

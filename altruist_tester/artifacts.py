@@ -133,6 +133,13 @@ def _measurement_lines(coverage: dict | None) -> Iterator[str]:
     if coverage.get("interrupted"):
         yield "Measurement coverage unavailable across device reboots."
         return
+    if gas := coverage.get("gas_readings"):
+        yield (
+            f"BME680 gas cycles: VOC calculated={gas['updated']}, "
+            f"warming={gas['warming']}, cooling={gas['cooling']}, "
+            f"unavailable={gas['unavailable']} "
+            f"(initial wait within warming/cooling={gas['initial_wait']})"
+        )
     for channel, row in coverage.get("recovery", {}).items():
         reasons = ", ".join(row["reasons"]) or "unknown"
         streak = row["timely_streak"]

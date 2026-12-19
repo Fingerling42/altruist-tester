@@ -514,6 +514,27 @@ An empty object means no matching evidence. After an SD subsystem error,
 the same capture, in UART order. A mount alone does not qualify. These
 diagnostics cannot establish continuous availability or change a verdict.
 
+### BME680 gas measurements
+
+After the first acquisition, full debug snapshots include
+`_observations.gas_reading`, for example
+`{"status":176,"resistance":"40000","error":0,"voc":"updated"}`.
+This object excludes probes. Environment and gas each take part once per
+cycle. A successful gas channel requires both status bits 0x20 and 0x10,
+driver error zero, and positive raw resistance matching the measured ohms.
+The resistance, baseline and daily spike count advance with the gas channel.
+Invalid gas leaves those measurements unchanged. An I²C read failure
+affects both channels within the same failed cycle.
+
+The three estimate fields `voc_ppb`, `voc_index` and `voc_level` advance
+together on `updated`. With `warming` or `cooling`, they stay null with
+sequence zero until first calculated. A later pause retains their previous
+values and times in state `waiting`. Neither case creates a new VOC sample.
+Count each observed cycle once within the capture, including failed gas
+cycles as `unavailable`. The `initial_wait` count is the subset of warming
+and cooling cycles before the first estimate. Missing evidence cannot
+establish a mode PASS. The ordinary timing and failure rules still apply.
+
 ### Acquisition probes and limited activity profiles
 
 The optional known `_observations.probes` object declares acquisition-only

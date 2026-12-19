@@ -269,7 +269,7 @@ daily count 0–65535. Bounds use the existing `sensor_ranges` configuration.
 `voc_ppb` (JSON unit `ppb`) is a relative MOS/ABC scale, not laboratory TVOC.
 Diagnostic procedures require all six VOC/gas fields, including `voc_ppb`.
 The ordinary Insight presence preset requires temperature, humidity and pressure.
-Level -1 gives WARN for unavailable VOC (invalid gas reading), including a
+Level -1 gives WARN for unavailable VOC, including a
 transient occurrence; inspect raw evidence and gas resistance/baseline.
 Late UART capture cannot prove warmup completion or ABC readiness. The daily count may reset
 at the device's local midnight/time synchronization or survive a reboot;
@@ -653,6 +653,15 @@ identities add nothing. A jump over unseen successes, an error, a delay or
 snapshot age of at least T + 60 seconds breaks the streak. Check the final
 age separately in the cadence report. Even three timely readings cannot
 clear a finding. For audio use the complete active windows below.
+
+For full Insight, inspect `measurement_coverage.gas_readings` and the six
+gas/VOC series. A new resistance alone cannot confirm a calculation.
+Check driver errors, both status bits and resistance before considering
+warmup. `VOC_INITIAL_WAIT` holds a unit with a delayed first calculation.
+Let it stabilize and repeat the complete window. A late first estimate
+still fails technical cadence. Investigate later gaps independently.
+For `GAS_EVIDENCE_INCOMPLETE`, verify the debug build and profile before
+repeating. Require at least three new calculations with physical evidence.
 
 For an Insight activity profile, inspect the BME680 gas line and
 `sensor_observations.gas_probe`. Check the heater and gas validity flags

@@ -3,6 +3,7 @@
 from datetime import datetime
 from typing import Any
 
+from altruist_tester.sensor_contract import VOC_ESTIMATES
 from altruist_tester.serial_logger import SerialLogStats
 
 
@@ -176,11 +177,32 @@ def assess_capture(
         return decision(
             mode, "HOLD", "BUILD_OR_ID_MISSING", "Confirm MAC and request debug BUILD"
         )
+    gas = details.get("measurement_coverage", {}).get("gas_readings", {})
+    # A late first calculation is distinct from losing an established series.
+    deferred = set()
+    if model == "insight" and gas.get("initial_wait") and not gas["unavailable"]:
+        deferred = {
+            f"SENSOR_CADENCE_BME680_{row['metric'].upper()}_FAIL"
+            for row in details.get("sensor_cadence", {}).get("findings", [])
+            if row["sensor"] == "BME680"
+            and row["metric"] in VOC_ESTIMATES
+            and row["status"] == "fail"
+            and row["max_gap_seconds"] < row["fail_after_seconds"]
+        }
     for f in failed:
+        if f["code"] in deferred:
+            continue
         if f["rule"] == "sensor_cadence" or f["code"] == "SENSOR_NOISE_GAP":
             return decision(
                 mode, "FAIL", f["code"], "Inspect sensor timing and recovery"
             )
+    if deferred:
+        return decision(
+            mode,
+            "HOLD",
+            "VOC_INITIAL_WAIT",
+            "Check BME680 warmup or cooling and repeat with fresh VOC calculations",
+        )
     if failed:
         first = failed[0]
         if first["rule"] == "sensor_presence" or first["code"] in {
@@ -208,8 +230,8 @@ def assess_capture(
             "Visually check display refresh after BUSY timeout",
         )
     if observations.get("activity_only"):
-        gas = observations.get("gas_probe")
-        if gas and gas["status"] in {"invalid", "stale", "valid_after_error"}:
+        probe = observations.get("gas_probe")
+        if probe and probe["status"] in {"invalid", "stale", "valid_after_error"}:
             return decision(
                 mode,
                 "HOLD",
@@ -237,6 +259,13 @@ def assess_capture(
             "HOLD",
             findings[0]["code"] if findings else "REVIEW",
             "Review remaining findings",
+        )
+    if model == "insight" and gas.get("updated", 0) < 3:
+        return decision(
+            mode,
+            "HOLD",
+            "GAS_EVIDENCE_INCOMPLETE",
+            "Check debug gas flags and capture at least three fresh VOC calculations",
         )
     if mode == "production":
         if build.get("channel") not in {"stable", "testing"}:

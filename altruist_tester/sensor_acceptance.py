@@ -78,6 +78,29 @@ class SensorAcceptanceLedger:
         # A first receipt only estimates device time at capture start. Failures
         # on/after that boundary are uncertain until a counter baseline exists.
         estimated_start = state["estimated_start_ms"]
+        if "gas_reading" in snapshot:
+            gas = snapshot["channels"]["gas"]
+            last = max(gas["last_ok_ms"] or 0, gas["last_failed_ms"] or 0)
+            if last >= estimated_start and (
+                not previous or previous["cycle_seq"] < snapshot["cycle_seq"]
+            ):
+                counts = state.setdefault(
+                    "gas_readings",
+                    dict(
+                        updated=0, warming=0, cooling=0, unavailable=0, initial_wait=0
+                    ),
+                )
+                result = (
+                    snapshot["gas_reading"]["voc"]
+                    if gas["state"] == "ok"
+                    else "unavailable"
+                )
+                counts[result] += 1
+                if result in {"warming", "cooling"} and any(
+                    m["metric"] == "voc_ppb" and not m["seq"]
+                    for m in snapshot["metrics"]
+                ):
+                    counts["initial_wait"] += 1
         for name, channel in snapshot["channels"].items():
             if f"{sensor}.{name}" in self.activity_only:
                 continue
@@ -429,6 +452,8 @@ def measurement_coverage(report: dict, duration_seconds: int) -> dict:
                 "percent": round(100 * count / expected, 1) if expected else None,
             }
     result = {"slow": slow}
+    if gas := states.get("BME680", {}).get("gas_readings"):
+        result["gas_readings"] = gas
     recovery = {
         f"{sensor}.{name}": channel["recovery"]
         for sensor, state in states.items()

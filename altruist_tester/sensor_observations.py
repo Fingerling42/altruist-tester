@@ -13,12 +13,15 @@ from altruist_tester.sensor_acceptance import (
     elapsed,
     finding,
 )
-from altruist_tester.sensor_contract import metric_channel, parse_contract
+from altruist_tester.sensor_contract import (
+    GAS_FLAGS,
+    GAS_VALID,
+    HEATER_STABLE,
+    metric_channel,
+    parse_contract,
+)
 
 MARKER = '"_observations"'
-GAS_VALID = 0x20
-HEATER_STABLE = 0x10
-GAS_FLAGS = GAS_VALID | HEATER_STABLE
 parse_sensor_observation = parse_contract
 
 
@@ -414,6 +417,27 @@ def validate_transition(previous: dict, current: dict) -> None:
 
     require(current["cycle_seq"] >= previous["cycle_seq"], "cycle_regression")
     cycle_delta = current["cycle_seq"] - previous["cycle_seq"]
+    if "gas_reading" in previous or "gas_reading" in current:
+        require(
+            "gas_reading" in current
+            and ("gas_reading" in previous or not previous["cycle_seq"]),
+            "gas_reading_missing",
+        )
+        if not cycle_delta:
+            require(
+                previous.get("gas_reading") == current["gas_reading"],
+                "gas_reading_without_cycle",
+            )
+        elif cycle_delta == 1:
+            old_seq = next(
+                (m["seq"] for m in previous["metrics"] if m["metric"] == "voc_ppb"), 0
+            )
+            new = next(m for m in current["metrics"] if m["metric"] == "voc_ppb")
+            calculated = (
+                current["gas_reading"]["voc"] == "updated"
+                and current["channels"]["gas"]["state"] == "ok"
+            )
+            require(new["seq"] - old_seq == int(calculated), "voc_update_conflict")
     channel_deltas = [
         current["channels"][name]["cycles_total"] - c["cycles_total"]
         for name, c in previous["channels"].items()
