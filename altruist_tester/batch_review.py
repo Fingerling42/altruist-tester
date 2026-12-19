@@ -3,7 +3,7 @@
 import json
 import math
 import re
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from heapq import merge
@@ -155,7 +155,7 @@ def _peer_samples(folder, identity, metrics, start, end):
     path = folder / "samples.jsonl"
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"Missing or linked samples in {folder}")
-    values = defaultdict(list)
+    values = defaultdict(deque)
     last_seq = {}
     with path.open(encoding="utf-8") as samples:
         for index, line in enumerate(samples, 1):
@@ -181,8 +181,78 @@ def _peer_samples(folder, identity, metrics, start, end):
             if start <= at < end:
                 normalized = normalise_metric_value(row["metric"], value, row["unit"])
                 unit = "hPa" if normalized != value else row["unit"]
-                values[key, unit].append(normalized)
+                series = values[key, unit]
+                if series and series[-1][0] >= at:
+                    raise ValueError(f"Unordered measurement in {folder} line {index}")
+                series.append((at, normalized))
     return values
+
+
+def _matched_lines(series, settings, targets) -> Iterator[str]:
+    """Consume each time-ordered sensor series once after reporting its median."""
+    if len(series) < 3:
+        yield "  Matched comparison unavailable: select at least three devices"
+        return
+    if not all(series.values()):
+        yield "  Matched comparison unavailable: missing readings"
+        return
+    if len(targets) != 1 or not all(isinstance(t, str) and t.strip() for t in targets):
+        yield "  Matched comparison unavailable: missing or mixed BUILD targets"
+        return
+    interval = (settings[0] or {}).get("measurement_interval_ms")
+    if (
+        type(interval) is not int
+        or interval <= 0
+        or any(s != settings[0] for s in settings)
+    ):
+        yield "  Matched comparison unavailable: missing or mixed sensor settings"
+        return
+
+    offsets = {slot: [] for slot in series}
+    half_period = timedelta(milliseconds=interval) / 2
+    consistent = set(series)
+    count = 0
+    widest = 0
+    while all(series.values()):
+        times = {slot: rows[0][0] for slot, rows in series.items()}
+        earliest = min(times, key=times.get)
+        spread = max(times.values()) - times[earliest]
+        # A stale reading cannot match this group or any later one.
+        if spread > timedelta(seconds=60) or spread >= half_period:
+            series[earliest].popleft()
+            continue
+        widest = max(widest, spread.total_seconds())
+        count += 1
+        values = {slot: rows.popleft()[1] for slot, rows in series.items()}
+        center = median(values.values())
+        for slot, value in values.items():
+            offsets[slot].append(value - center)
+        distance = max(abs(v - center) for v in values.values())
+        farthest = [
+            s
+            for s, v in values.items()
+            if math.isclose(abs(v - center), distance, abs_tol=1e-9)
+        ]
+        consistent.intersection_update(farthest if len(farthest) == 1 else [])
+
+    if not count:
+        yield "  Matched rounds=0 (no shared readings within the time limit)"
+        return
+    yield f"  Matched rounds={count}, max spread={widest:g}s"
+    for slot, deltas in offsets.items():
+        yield (
+            f"    {slot} matched delta={median(deltas):+g} "
+            f"above={sum(d > 0 for d in deltas)} below={sum(d < 0 for d in deltas)}"
+        )
+    if count >= 3 and consistent:
+        slot = consistent.pop()
+        deltas = offsets[slot]
+        if min(deltas) > 0 or max(deltas) < 0:
+            side = "above" if deltas[0] > 0 else "below"
+            yield (
+                f"  {slot} farthest {side} in all {count} rounds. "
+                "Swap positions to check whether the difference follows the unit."
+            )
 
 
 def peer_lines(
@@ -197,6 +267,8 @@ def peer_lines(
     identities = {}
     models = set()
     revisions = set()
+    targets = set()
+    settings = {}
     starts, ends = [], []
     for slot in peers:
         folder = workers[slot]
@@ -234,6 +306,8 @@ def peer_lines(
         identities[slot] = mac, sensors[0]["boot_id"]
         models.add(model)
         revisions.add(build_commit(run))
+        targets.add(build.get("target"))
+        settings[slot] = {s["sensor"]: s.get("settings") for s in sensors}
         started = datetime.fromisoformat(run["serial_capture_started_at"])
         starts.append(started + timedelta(seconds=warmup))
         ends.append(
@@ -273,7 +347,7 @@ def peer_lines(
             continue
         unit = units.pop()
         series = {slot: row[key, unit] for slot, row in rows.items()}
-        centers = {s: median(v) for s, v in series.items() if v}
+        centers = {s: median(v for _, v in rows) for s, rows in series.items() if rows}
         center = median(centers.values()) if len(centers) >= 2 else None
         reference = f"{center:g}" if center is not None else "unavailable"
         yield (
@@ -285,3 +359,6 @@ def peer_lines(
                 continue
             delta = f"{centers[slot] - center:+g}" if center is not None else "n/a"
             yield f"  {slot} n={len(values)} median={centers[slot]:g} delta={delta}"
+        yield from _matched_lines(
+            series, [settings[s].get(key[0]) for s in peers], targets
+        )

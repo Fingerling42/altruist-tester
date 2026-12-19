@@ -4,6 +4,7 @@ import pytest
 from typer.testing import CliRunner
 
 from altruist_tester.cli import app
+from tests.helpers import uart_settings
 
 
 def batch(root, rows):
@@ -119,13 +120,21 @@ def make_peers(root):
             device_model="urban",
             firmware_build={
                 "last_build_event": dict(
-                    model="urban", profile="debug", commit="1234567"
+                    model="urban", profile="debug", commit="1234567", target="esp32c6"
                 )
             },
             sensor_observations=dict(
                 issues={},
                 missed_snapshots=0,
-                sensors=[dict(boot_id="boot", model="urban", device_id=mac)],
+                sensors=[
+                    dict(
+                        boot_id="boot",
+                        model="urban",
+                        device_id=mac,
+                        sensor="BME280",
+                        settings=uart_settings("BME280"),
+                    )
+                ],
             ),
             serial_capture_started_at=f"2026-12-19T00:0{i}:00Z",
             duration_sec=5400,
@@ -170,8 +179,111 @@ def test_peer_median_uses_common_window_each_slot_once_and_hpa(tmp_path):
     assert "one n=3 median=1003 delta=-3.5" in result.output
     assert "two n=1 median=1010 delta=+3.5" in result.output
     assert "three missing" in result.output
+    assert "Matched comparison unavailable: missing readings" in result.output
+    assert "Swap positions" not in result.output
     assert "BME280.temperature: no comparable data" in result.output
     assert "median=" not in review(tmp_path).output
+
+
+def write_pressures(root, slot, readings):
+    path = root / "devices" / slot / "run" / "samples.jsonl"
+    row = json.loads(path.read_text().splitlines()[0])
+    with path.open("w") as out:
+        for seq, (minute, value) in enumerate(readings, 1):
+            row["observation"].update(
+                seq=seq, measured_ts=f"2026-12-19T00:{minute:02}:00Z"
+            )
+            row["value"] = value
+            out.write(json.dumps(row) + "\n")
+
+
+def test_matched_offsets_ignore_warmup_and_unpaired_samples(tmp_path):
+    make_peers(tmp_path)
+    write_pressures(
+        tmp_path,
+        "one",
+        [(31, 120000), (32, 100400), (37, 100500), (42, 100600), (47, 100700)],
+    )
+    write_pressures(tmp_path, "two", [(33, 100000), (43, 100200), (48, 100300)])
+    write_pressures(
+        tmp_path, "three", [(32, 100100), (37, 100200), (42, 100300), (47, 100400)]
+    )
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    result = peers(tmp_path, "three", "two", "one")
+    assert result.exit_code == 0, result.output
+    assert "Matched rounds=3, max spread=60s" in result.output
+    assert "one matched delta=+3 above=3 below=0" in result.output
+    assert "two matched delta=-1 above=0 below=3" in result.output
+    assert "one farthest above in all 3 rounds" in result.output
+    assert "Swap positions" in result.output
+    assert before == {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize(
+    "case", ["offset", "tie", "switch", "leader", "short", "settings", "target"]
+)
+def test_no_swap_hint_without_consistent_matched_evidence(tmp_path, case):
+    make_peers(tmp_path)
+    for slot, value in (("one", 100000), ("two", 100100), ("three", 100400)):
+        readings = [(m, value) for m in (32, 37, 42)]
+        if slot == "three":
+            if case == "offset":
+                readings = [(m + 2, v) for m, v in readings]
+            if case == "tie":
+                readings = [(m, 100200) for m, _ in readings]
+            if case == "switch":
+                readings[-1] = (42, 99600)
+            if case == "leader":
+                readings[-1] = (42, 100150)
+            if case == "short":
+                readings.pop()
+            if case in ("settings", "target"):
+                path = tmp_path / "devices" / slot / "run" / "summary.json"
+                data = json.loads(path.read_text())
+                if case == "settings":
+                    data["sensor_observations"]["sensors"][0]["settings"][
+                        "measurement_interval_ms"
+                    ] = 600000
+                else:
+                    data["firmware_build"]["last_build_event"]["target"] = "esp32c3"
+                path.write_text(json.dumps(data))
+        write_pressures(tmp_path, slot, readings)
+    result = peers(tmp_path, "one", "two", "three")
+    assert result.exit_code == 0, result.output
+    assert "Swap positions" not in result.output
+    if case in ("settings", "target"):
+        assert "Matched comparison unavailable" in result.output
+    else:
+        count = {"offset": 0, "short": 2}.get(case, 3)
+        assert f"Matched rounds={count}" in result.output
+    pair = peers(tmp_path, "one", "two")
+    assert pair.exit_code == 0 and "select at least three devices" in pair.output
+
+
+def test_sds_matches_only_within_half_a_period(tmp_path):
+    make_peers(tmp_path)
+    for folder in (tmp_path / "devices").glob("*/run"):
+        path = folder / "summary.json"
+        data = json.loads(path.read_text())
+        sensor = data["sensor_observations"]["sensors"][0]
+        sensor.update(
+            sensor="SDS",
+            settings={**uart_settings("SDS"), "measurement_interval_ms": 30000},
+        )
+        path.write_text(json.dumps(data))
+        samples = folder / "samples.jsonl"
+        row = json.loads(samples.read_text().splitlines()[0])
+        row.update(sensor="SDS", metric="P1", unit="µg/m³", value=12)
+        seconds = (15, 44) if folder.parent.name == "three" else (0, 30)
+        with samples.open("w") as out:
+            for seq, second in enumerate(seconds, 1):
+                row["observation"].update(
+                    seq=seq, measured_ts=f"2026-12-19T00:32:{second:02}Z"
+                )
+                out.write(json.dumps(row) + "\n")
+    result = peers(tmp_path, "one", "two", "three")
+    assert result.exit_code == 0, result.output
+    assert "Matched rounds=1, max spread=14s" in result.output
 
 
 @pytest.mark.parametrize(
@@ -182,6 +294,7 @@ def test_peer_median_uses_common_window_each_slot_once_and_hpa(tmp_path):
         "identity",
         "boot",
         "sample",
+        "reverse_time",
         "commit",
         "duplicate",
         "single",
@@ -205,6 +318,8 @@ def test_peer_comparison_rejects_mismatched_evidence(tmp_path, case):
     if case == "sample":
         samples = folder / "samples.jsonl"
         samples.write_bytes(samples.read_bytes() * 2)
+    if case == "reverse_time":
+        write_pressures(tmp_path, "one", [(38, 101000), (37, 100000)])
     if case == "commit":
         data["firmware_build"]["last_build_event"]["commit"] = "1234568"
     path.write_text(json.dumps(data))

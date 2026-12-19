@@ -260,7 +260,9 @@ To compare environmental readings add `--peer SLOT` for each comparable
 unit and `--warmup DURATION` for the time to exclude from each capture.
 Select the same enclosure, hardware revision, settings and conditions.
 The [peer procedure](docs/raspberry-pi-24h-runbook.md#comparing-units)
-shows per-unit medians and differences without any rejection threshold.
+shows per-unit medians and, for three or more units, differences at
+matched measurement times. It highlights a unit consistently farthest
+from the group median for a position swap. This has no effect on acceptance.
 
 Read the technical verdict and the operator decision together. The original
 findings and exit codes remain in effect. A transport problem can produce

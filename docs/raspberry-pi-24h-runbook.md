@@ -280,8 +280,30 @@ Each device contributes one median per series. The reference is the median
 of these medians. Delta is the unit median minus this reference. Check
 sample counts, missing units, original verdicts and UART issues. One unit
 alone cannot supply a reference. A small or incomplete group is a weak
-reference. For a surprising difference, swap positions and repeat the run.
-This procedure applies no limits or enclosure corrections.
+reference.
+
+For three or more units, also check `Matched rounds` for each metric.
+The BUILD target and the sensor settings must agree. Each round uses one
+fresh reading per selected unit, in time order, without reuse. Estimated
+measurement times must span at most 60 seconds and strictly less than
+half the configured measurement interval. A missed reading can remove
+a round. The report keeps the full-window medians above it for comparison.
+
+- `max spread` is the widest time span among matched rounds.
+- `matched delta` is the median of the unit's signed differences from
+  the group median **within each round**. It can differ from the
+  full-window delta when some units missed readings while conditions changed.
+- `above` and `below` count rounds on each side of the median. Equal
+  readings count toward the total only. Humidity differences are in
+  percentage points.
+
+The report suggests swapping positions only if the same unit is uniquely
+farthest from the median on the same side in every round, with at least
+three rounds. Even a small difference can repeat. Consider its size and
+local conditions before repeating. Keep the same warmup and peer group,
+record the new positions and check whether the difference follows the
+unit or stays at the position. A shared bias can affect the whole group.
+This comparison sets no rejection limits and makes no enclosure corrections.
 
 ## Start a 24-hour Run
 

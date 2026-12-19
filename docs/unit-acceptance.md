@@ -50,6 +50,9 @@ repeats and incomplete captures. Append rows as needed.
 - [ ] Wi-Fi and local device ID match. Record the selected Map route, mode
   and result. Verify a Legacy POST attempt or a matched CPS HTTP success
   when required. Keep optional misses and datalog errors for diagnostics.
+- [ ] If comparing [peers](raspberry-pi-24h-runbook.md#comparing-units),
+  record slots, positions, warmup, metric, matched rounds and signed
+  difference. After a swap, record whether the difference followed the unit.
 
 ## Release and first start
 
