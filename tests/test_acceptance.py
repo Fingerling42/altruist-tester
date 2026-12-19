@@ -888,6 +888,168 @@ config = "{PROFILE}"
     assert f"- left {MAC} ERROR" in (batch / "batch_report.txt").read_text()
 
 
+@pytest.mark.parametrize(
+    "case,decision,reason",
+    [
+        ("clean", "PASS", "SENSOR_RECOVERY_CLEARED"),
+        ("short", "HOLD", "SENSOR_RETEST_INCOMPLETE"),
+        ("same", "FAIL", "SENSOR_FAILURE_REPEATED"),
+        ("different", "HOLD", "MULTIPLE_SENSOR_INCIDENTS"),
+        ("prior_fail", "HOLD", "PRIOR_BLOCKER"),
+        ("prior_hold", "HOLD", "PRIOR_BLOCKER"),
+        ("independent", "FAIL", "PANIC"),
+    ],
+)
+def test_linked_sensor_repeat(tmp_path, monkeypatch, case, decision, reason):
+    cfg = tmp_path / "batch.toml"
+    output = tmp_path / "runs"
+    cfg.write_text(f"""[batch]
+mode = "production"
+duration = "90m"
+output_dir = "{output}"
+[[devices]]
+slot = "left"
+port = "/dev/left"
+expected_mac = "{MAC}"
+model = "urban"
+config = "{PROFILE.with_name("urban.example.toml")}"
+""")
+    prior = output / "original"
+    prior.mkdir(parents=True)
+    report = prior / "batch_summary.json"
+    incident = dict(
+        sensor="BME280",
+        channels=["main"],
+        at_ms=301000,
+        cycle_seq=2,
+        seq=1,
+        reason="read_failed",
+    )
+    recovery = dict(
+        failed=1,
+        last_failed_ms=301000,
+        missing_reasons=0,
+        recovered_ms=601000,
+        timely_streak=3,
+        reasons=["read_failed"],
+    )
+    choice = dict(
+        decision="RETEST",
+        reason="SENSOR_RECOVERY_RETEST",
+        mode="production",
+        action="Repeat",
+        sensor_incident=incident,
+        shipment_authorized=False,
+    )
+    if case in ("prior_fail", "prior_hold"):
+        choice.update(decision=case[6:].upper(), reason="UNRELATED")
+    device = dict(
+        slot="left",
+        model="urban",
+        expected_mac=MAC,
+        device_id=MAC,
+        identity_conflicts=[],
+        status="completed",
+        verdict="WARN",
+        worker_returncode=0,
+        acceptance=choice,
+        startup=dict(status="power_on"),
+        capture_elapsed_seconds=5400,
+        measurement_coverage=dict(recovery={"BME280.main": recovery}),
+    )
+    report.write_text(
+        json.dumps(
+            dict(
+                batch_id="original",
+                mode="production",
+                duration_sec=3600 if case == "clean" else 5400,
+                started_at="2026-01-01T00:00:00Z",
+                finished_at="2026-01-01T01:30:00Z",
+                devices=[device],
+            )
+        )
+    )
+    original = report.read_bytes()
+    healthy = capture()
+    healthy.update(
+        status="completed", capture_elapsed_seconds=5399 if case == "short" else 5400
+    )
+    healthy["device_identity"]["device_id"] = MAC
+    healthy["acceptance"] = assess_capture("production", "urban", MAC, healthy)
+    if case in ("same", "different"):
+        channel = "BME280.main" if case == "same" else "SDS.main"
+        healthy.update(
+            verdict="WARN",
+            measurement_coverage=dict(recovery={channel: recovery}),
+            acceptance=choice,
+        )
+    if case == "independent":
+        healthy["acceptance"].update(decision="FAIL", reason="PANIC")
+        healthy["verdict"] = "FAIL"
+    started = []
+    patch_batch_worker_processes(
+        monkeypatch,
+        started=started,
+        summaries_by_port={"/dev/left": healthy},
+        returncodes_by_port={"/dev/left": int(case == "independent")},
+    )
+    runner = CliRunner()
+    args = [
+        "batch",
+        "--config",
+        str(cfg),
+        "--previous-batch",
+        str(prior),
+        "--retry-slot",
+        "left",
+    ]
+    if case == "clean":
+        config = cfg.read_text()
+        for bad in (config.replace("90m", "60m"), config.replace(MAC, "010203040507")):
+            cfg.write_text(bad)
+            assert runner.invoke(app, args).exit_code == 2
+        cfg.write_text(config)
+        for invalid in (
+            {"device_id": None},
+            {"capture_elapsed_seconds": 3599},
+            {"acceptance": {**choice, "sensor_incident": {**incident, "cycle_seq": 0}}},
+            {"map_check": {"route": "cps", "mode": "required"}},
+            {
+                "measurement_coverage": {
+                    "recovery": {"BME280.main": {**recovery, "timely_streak": 2}}
+                }
+            },
+            {
+                "measurement_coverage": {
+                    **device["measurement_coverage"],
+                    "sound": {"status": "observed", "min_rise_db": 10},
+                }
+            },
+        ):
+            previous = json.loads(original)
+            previous["devices"][0].update(invalid)
+            report.write_text(json.dumps(previous))
+            assert runner.invoke(app, args).exit_code == 2
+        report.write_bytes(original)
+        assert not started
+    result = runner.invoke(app, args)
+    assert result.exit_code == int(case == "independent"), result.output
+    (batch,) = set(output.iterdir()) - {prior}
+    summary = json.loads((batch / "batch_summary.json").read_text())
+    assert summary["acceptance_counts"] == {decision: 1}
+    assert summary["devices"][0]["acceptance"]["reason"] == reason
+    assert summary["devices"][0]["acceptance"]["shipment_authorized"] is False
+    assert (
+        reason in result.output and reason in (batch / "batch_report.txt").read_text()
+    )
+    assert report.read_bytes() == original
+    history = runner.invoke(app, ["history", "--runs-dir", str(output), "--mac", MAC])
+    assert reason in history.output
+    if case == "clean":
+        quality = runner.invoke(app, ["history", "--runs-dir", str(output)])
+        assert "linked repeats: RETEST->PASS=1" in quality.output
+
+
 def test_repeat_runs_one_fresh_slot_and_preserves_prior_report(tmp_path, monkeypatch):
     cfg = tmp_path / "pair.toml"
     output = tmp_path / "runs"

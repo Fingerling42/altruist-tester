@@ -299,6 +299,7 @@ class SerialLogStats:
     sensor_observations: dict[str, object] = field(default_factory=dict)
     sd_diagnostics: dict[str, object] = field(default_factory=dict)
     read_error: str | None = None
+    capture_elapsed_seconds: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -915,6 +916,7 @@ def capture_raw_serial(
 
     return SerialLogStats(
         read_error=read_error,
+        capture_elapsed_seconds=now - started_at,
         lines_read=lines_read,
         bytes_read=bytes_read,
         capture_started_at=capture_started_at,

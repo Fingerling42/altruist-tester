@@ -7,6 +7,7 @@
 [batch]
 # For an acceptance stage, uncomment mode and remove duration for its default.
 # mode = "production"  # quick (16m), production (90m), soak (24h)
+# SENSOR_RECOVERY_RETEST requires production and a 90m repeat from power-on.
 duration = "24h"
 baud = 115200
 # Relative to the batch launch directory; includes all reports and evidence.

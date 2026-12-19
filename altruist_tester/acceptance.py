@@ -3,8 +3,9 @@
 from datetime import datetime
 from typing import Any
 
+from altruist_tester.config import PRODUCTION_REPEAT_SECONDS
 from altruist_tester.parsers.build_events import commit_id
-from altruist_tester.sensor_contract import VOC_ESTIMATES
+from altruist_tester.sensor_contract import METRICS, VOC_ESTIMATES, metric_channel
 from altruist_tester.serial_logger import SerialLogStats
 
 
@@ -130,6 +131,147 @@ def _upload_action(details: dict, finding: dict) -> str | None:
             )
             actions.append(f"{check} ({counts})")
     return "Check " + " and ".join(actions) if actions else None
+
+
+def confirmed_recovery(incident: dict, recovery: dict) -> bool:
+    """Match every affected channel to one physical cycle and its recovery."""
+    sensor = incident["sensor"]
+    names = incident["channels"]
+    if (
+        sensor not in METRICS
+        or sensor == "ICS43434"
+        or type(incident["cycle_seq"]) is not int
+        or incident["cycle_seq"] < 1
+        or incident["seq"] != 1
+        or type(incident["at_ms"]) is not int
+        or incident["at_ms"] < 0
+        or not isinstance(names, list)
+        or not names
+        or len(set(names)) != len(names)
+        or not set(names) <= {metric_channel(sensor, m) for m in METRICS[sensor]}
+    ):
+        return False
+    channels = {f"{sensor}.{name}" for name in names}
+    return channels == recovery.keys() and all(
+        row["failed"] == 1
+        and row["missing_reasons"] == 0
+        and row["reasons"] == [incident["reason"]]
+        and row["last_failed_ms"] == incident["at_ms"]
+        and row["recovered_ms"] is not None
+        and row["recovered_ms"] > incident["at_ms"]
+        and (row["timely_streak"] or 0) >= 3
+        for row in recovery.values()
+    )
+
+
+def _single_recovered_cycle(details: dict) -> dict | None:
+    """Only warnings attributable to one journaled acquisition may share a retry."""
+    observations = details["sensor_observations"]
+    records = [
+        (snapshot["sensor"], record)
+        for snapshot in observations["sensors"]
+        for record in snapshot["failures"]["recent"]
+    ]
+    if len(records) != 1 or details["verdict"] != "WARN":
+        return None
+    sensor, record = records[0]
+    incident = {"sensor": sensor, **record}
+    if not confirmed_recovery(incident, details["measurement_coverage"]["recovery"]):
+        return None
+    states = observations["acceptance"]["sensors"]
+    if any(
+        channel.get("unattributed_error")
+        for state in states
+        for channel in state["channels"].values()
+    ):
+        return None
+    state = next(s for s in states if s["sensor"] == sensor)
+    allowed = {
+        "SENSOR_READ_ERROR_OBSERVED",
+        "SENSOR_READ_RECOVERED",
+        f"SUBSYSTEM_SENSOR_{record['reason'].upper()}_WARN",
+    }
+    for row in details["sensor_cadence"]["findings"]:
+        metric = row["metric"]
+        if (
+            row["sensor"] != sensor
+            or metric_channel(sensor, metric) not in record["channels"]
+        ):
+            continue
+        timing = state["metrics"][metric]
+        if (
+            row["status"] == "warn"
+            and row["samples_count"] >= 3
+            and not timing["unobserved_intervals"]
+            and not timing.get("independent_gap")
+            and timing["first_wait_seconds"] < row["warn_after_seconds"]
+            and row["tail_gap_seconds"] is not None
+            and row["tail_gap_seconds"] < row["warn_after_seconds"]
+        ):
+            allowed.add(f"SENSOR_CADENCE_{sensor.upper()}_{metric.upper()}_WARN")
+    codes = {f["code"] for f in details["findings"]}
+    if "SENSOR_READ_RECOVERED" not in codes or not codes <= allowed:
+        return None
+    return incident
+
+
+def production_repeat(previous: dict, current: dict, duration_seconds: int) -> dict:
+    """Apply the linked slot decision without changing either capture's findings."""
+    choice = current["acceptance"]
+    prior = previous.get("acceptance") or {}
+    if choice["decision"] == "FAIL" or choice["reason"] == "IDENTITY_CONFLICT":
+        return choice
+    if prior.get("decision") in ("FAIL", "HOLD"):
+        if choice["decision"] == "PASS" or choice["reason"] == "SENSOR_RECOVERY_RETEST":
+            return decision(
+                "production",
+                "HOLD",
+                "PRIOR_BLOCKER",
+                "Review the previous hold or failure before proceeding",
+            )
+        return choice
+    if prior.get("reason") != "SENSOR_RECOVERY_RETEST":
+        return choice
+
+    earlier = previous["measurement_coverage"]["recovery"]
+    later = (current.get("measurement_coverage") or {}).get("recovery") or {}
+    if earlier.keys() & later.keys():
+        return decision(
+            "production",
+            "FAIL",
+            "SENSOR_FAILURE_REPEATED",
+            "Isolate the unit. The same sensor channel failed again",
+        )
+    if later:
+        return decision(
+            "production",
+            "HOLD",
+            "MULTIPLE_SENSOR_INCIDENTS",
+            "Review both sensor incidents before proceeding",
+        )
+    if choice["decision"] != "PASS":
+        return choice
+
+    elapsed = current.get("capture_elapsed_seconds")
+    if (
+        duration_seconds != PRODUCTION_REPEAT_SECONDS
+        or not isinstance(elapsed, (int, float))
+        or not PRODUCTION_REPEAT_SECONDS <= elapsed < float("inf")
+        or current.get("findings_count") != 0
+        or (current.get("startup") or {}).get("status") != "power_on"
+    ):
+        return decision(
+            "production",
+            "HOLD",
+            "SENSOR_RETEST_INCOMPLETE",
+            "Verify the original incident and a clean 90 min production repeat",
+        )
+    return decision(
+        "production",
+        "PASS",
+        "SENSOR_RECOVERY_CLEARED",
+        "Sensor incident closed. Check other holds and final release",
+    )
 
 
 def assess_capture(
@@ -307,15 +449,25 @@ def assess_capture(
             "SENSOR_ACTIVITY_ONLY",
             "Verify full measurements before release",
         )
-    for f in findings:
-        if f["rule"] == "sensor_cadence" or f["code"] in {
-            "SENSOR_NOISE_COVERAGE",
-            "SENSOR_ERROR_COVERAGE",
-        }:
+    incident = None
+    if mode == "production" and details.get("measurement_coverage", {}).get("recovery"):
+        incident = _single_recovered_cycle(details)
+        if incident is None:
             return decision(
-                mode, "RETEST", f["code"], "Repeat with a longer capture window"
+                mode,
+                "HOLD",
+                "SENSOR_RECOVERY_REVIEW",
+                "Check every failed cycle, recovery evidence and independent findings",
             )
-    if findings or details["verdict"] != "PASS_CANDIDATE":
+    if not incident and (findings or details["verdict"] != "PASS_CANDIDATE"):
+        for f in findings:
+            if f["rule"] == "sensor_cadence" or f["code"] in {
+                "SENSOR_NOISE_COVERAGE",
+                "SENSOR_ERROR_COVERAGE",
+            }:
+                return decision(
+                    mode, "RETEST", f["code"], "Repeat with a longer capture window"
+                )
         # No warnings have been approved for automatic acceptance.
         return decision(
             mode,
@@ -368,6 +520,16 @@ def assess_capture(
                 "POWER_ON_UNCONFIRMED",
                 "Capture BOOT and HEALTH from a fresh power-on",
             )
+    if incident:
+        result = decision(
+            mode,
+            "RETEST",
+            "SENSOR_RECOVERY_RETEST",
+            f"{incident['sensor']} cycle {incident['cycle_seq']} recovered. "
+            "Repeat production for 90 min on this unit from power-on",
+        )
+        result["sensor_incident"] = incident
+        return result
     return decision(
         mode,
         "PASS",

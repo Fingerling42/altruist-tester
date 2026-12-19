@@ -22,7 +22,9 @@ from altruist_tester import __version__
 from altruist_tester.acceptance import (
     assess_capture,
     confirmed_failure,
+    confirmed_recovery,
     decision,
+    production_repeat,
     startup_evidence,
 )
 from altruist_tester.artifacts import (
@@ -42,7 +44,9 @@ from altruist_tester.batch_terminal import (
     terminal_text,
 )
 from altruist_tester.config import (
+    ACCEPTANCE_WINDOWS,
     BATCH_DEVICE_MODELS,
+    PRODUCTION_REPEAT_SECONDS,
     BatchConfig,
     BatchDeviceConfig,
     ConfigError,
@@ -699,6 +703,7 @@ def _collect_device_result(
         "sd_diagnostics": summary.get("sd_diagnostics"),
         "sensor_presence": summary.get("sensor_presence"),
         "measurement_coverage": summary.get("measurement_coverage"),
+        "capture_elapsed_seconds": summary.get("capture_elapsed_seconds"),
         "startup": summary.get("startup"),
         "gas_probe": observations.get("gas_probe")
         if isinstance(observations, dict)
@@ -764,6 +769,7 @@ def _batch_device_entry(device_result: dict[str, object]) -> dict[str, object]:
         "failed_checks": device_result.get("failed_checks"),
         "snapshot_counts": device_result.get("snapshot_counts"),
         "measurement_coverage": device_result.get("measurement_coverage"),
+        "capture_elapsed_seconds": device_result.get("capture_elapsed_seconds"),
         "startup": device_result.get("startup"),
         "map_sends": device_result.get("map_sends"),
         "map_check": (device_result.get("upload_health") or {}).get("map_check"),
@@ -1240,6 +1246,12 @@ def _write_final_batch_artifacts(
                         "INCOMPLETE_WORKER",
                         "Check worker and repeat this slot",
                     )
+            elif mode == "production" and artifacts.config.previous_device:
+                device["acceptance"] = production_repeat(
+                    artifacts.config.previous_device,
+                    device,
+                    artifacts.config.duration_seconds,
+                )
     aggregate = _batch_aggregate(device_results)
     if mode:
         aggregate["acceptance_counts"] = dict(
@@ -1956,11 +1968,10 @@ def _retry_slot(config: BatchConfig, slot: str, previous: Path) -> BatchConfig:
     if (
         not summary.get("finished_at")
         or summary.get("mode") != config.mode
-        or summary.get("duration_sec") != config.duration_seconds
         or not isinstance(entries, list)
     ):
         raise typer.BadParameter(
-            "Expected a finished batch with the same mode and duration",
+            "Expected a finished batch with the same mode",
             param_hint="--previous-batch",
         )
     matches = [d for d in entries if isinstance(d, dict) and d.get("slot") == slot]
@@ -1975,7 +1986,61 @@ def _retry_slot(config: BatchConfig, slot: str, previous: Path) -> BatchConfig:
         raise typer.BadParameter(
             "Previous slot, model and MAC must match", param_hint="--retry-slot"
         )
-    return replace(config, devices=(device,), previous_batch=previous.resolve())
+    prior = matches[0]
+    choice = prior.get("acceptance")
+    if config.mode == "production" and (
+        not isinstance(choice, dict)
+        or choice.get("decision")
+        not in (
+            "RETEST",
+            "HOLD",
+            "FAIL",
+            "PASS",
+        )
+    ):
+        raise typer.BadParameter(
+            "Missing previous decision", param_hint="--previous-batch"
+        )
+    if config.mode == "production" and choice.get("reason") == "SENSOR_RECOVERY_RETEST":
+        if config.duration_seconds != PRODUCTION_REPEAT_SECONDS:
+            raise typer.BadParameter(
+                "Sensor recovery requires a 90 min production repeat"
+            )
+        _, minimum, maximum = ACCEPTANCE_WINDOWS["production"]
+        try:
+            eligible = (
+                choice["mode"] == "production"
+                and choice["decision"] == "RETEST"
+                and choice["shipment_authorized"] is False
+                and prior["status"] == "completed"
+                and prior["verdict"] == "WARN"
+                and prior["worker_returncode"] == 0
+                and prior["device_id"] == mac
+                and prior["startup"]["status"] == "power_on"
+                and minimum <= summary["duration_sec"] <= maximum
+                and summary["duration_sec"]
+                <= prior["capture_elapsed_seconds"]
+                < math.inf
+                and confirmed_recovery(
+                    choice["sensor_incident"], prior["measurement_coverage"]["recovery"]
+                )
+            )
+        except (KeyError, TypeError, AttributeError):
+            eligible = False
+        if not eligible:
+            raise typer.BadParameter(
+                "Unconfirmed original sensor incident", param_hint="--previous-batch"
+            )
+    elif summary.get("duration_sec") != config.duration_seconds:
+        raise typer.BadParameter(
+            "Expected the same duration", param_hint="--previous-batch"
+        )
+    return replace(
+        config,
+        devices=(device,),
+        previous_batch=previous.resolve(),
+        previous_device=prior if config.mode == "production" else None,
+    )
 
 
 @app.command()
@@ -2121,12 +2186,37 @@ def batch(
         batch_config = _retry_slot(batch_config, retry_slot, previous_batch)
         typer.echo(
             f"Previous batch: {terminal_text(str(batch_config.previous_batch))}. "
-            "Review prior decisions separately."
+            "Check the linked slot decision in the final batch report."
         )
 
     sound = _sound_check(
         batch_config.mode, batch_config.duration_seconds, sound_rise_db, sound_start
     )
+    prior = batch_config.previous_device
+    if prior and prior["acceptance"].get("reason") == "SENSOR_RECOVERY_RETEST":
+        prior_sound = prior["measurement_coverage"].get("sound")
+        if prior_sound is not None and (
+            not isinstance(prior_sound, dict)
+            or prior_sound.get("status") != "observed"
+            or not sound
+            or sound.rise_db != prior_sound.get("min_rise_db")
+        ):
+            raise typer.BadParameter(
+                "Repeat the sound check with the same minimum rise"
+            )
+        prior_map = prior.get("map_check")
+        if prior_map is not None and not isinstance(prior_map, dict):
+            raise typer.BadParameter("Invalid Map evidence in the previous batch")
+        if prior_map and prior_map.get("mode") == "required":
+            check = load_tester_config(
+                batch_config.devices[0].effective_config
+            ).map_check
+            if (
+                not check
+                or check.mode != "required"
+                or check.route != prior_map.get("route")
+            ):
+                raise typer.BadParameter("Keep the required Map route for the repeat")
     if sound:
         urban = [d for d in batch_config.devices if d.model == "urban"]
         if not urban or any(
@@ -2625,6 +2715,7 @@ def run(
         "serial_lines_read": stats.lines_read,
         "serial_bytes_read": stats.bytes_read,
         "serial_capture_started_at": stats.capture_started_at,
+        "capture_elapsed_seconds": stats.capture_elapsed_seconds,
         "first_serial_line_elapsed_seconds": stats.first_line_elapsed_seconds,
         "last_serial_line_elapsed_seconds": stats.last_line_elapsed_seconds,
         "max_serial_interline_gap_seconds": stats.max_interline_gap_seconds,

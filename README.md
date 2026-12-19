@@ -195,8 +195,11 @@ entry for the separate physical check on Insight.
 After failed cycles during capture, inspect `measurement_coverage.recovery`
 by channel. The report lists device times in milliseconds, distinct failure
 reasons, failures missing from the journal and the latest run of timely slow
-readings. Three readings in a row are evidence for review only. They do not
-clear a warning or a failed error budget.
+readings. In production, one recorded slow-sensor cycle with confirmed
+recovery and at least three consecutive timely readings on each affected
+channel can qualify for RETEST (`SENSOR_RECOVERY_RETEST`). All other checks
+must pass. The technical WARN and all findings remain in the capture.
+`acceptance.sensor_incident` identifies the cycle, time, channels and reason.
 
 Use `batch-generate --mode production` to write the stage into a new TOML,
 or set `mode = "production"` under `[batch]`. Each slot requires a model,
@@ -206,10 +209,15 @@ rejects a conflicting mode. Use `--dry-run` before connecting a batch.
 Explicit port lists lack the required identity information.
 
 To repeat a single slot use `batch --config FILE --previous-batch DIR
---retry-slot SLOT`. Use the same mode, duration, slot, model and MAC.
+--retry-slot SLOT`. Keep the same mode, slot, model and MAC. Match the
+duration except for `SENSOR_RECOVERY_RETEST`, which requires 90 minutes
+even after a shorter production capture.
 The current config supplies the port and profile. A new complete capture starts
 in a separate directory. Its batch report and summary link to the previous
-batch via `previous_batch`. Earlier decisions remain open for review.
+batch via `previous_batch`. A clean linked production repeat from power-on
+closes that single incident with `PASS / SENSOR_RECOVERY_CLEARED` in the
+batch. Check the [repeat procedure](docs/raspberry-pi-24h-runbook.md#repeating-a-recovered-sensor-cycle)
+before acting on the result. A standalone run cannot establish this link.
 
 Find every recorded acceptance attempt for a label in one output directory.
 
@@ -223,7 +231,8 @@ a mode. It displays the technical verdict, operator action, reason and the
 summary path. Review conflicts under both the expected and observed MAC.
 INCOMPLETE means there is no final summary. Missing or damaged entries
 produce a warning and exit 2 alongside any readable results. Exit 0 means
-the search completed, including an empty search. No attempt clears another.
+the search completed, including an empty search. The original decision
+remains in history even when a later repeat closes the incident.
 
 Run `uv run altruist-tester history --runs-dir runs` without a MAC for
 group counts. Use a single archive with one copy per capture. The first

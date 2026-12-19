@@ -57,6 +57,7 @@ class BatchConfig:
     devices: tuple[BatchDeviceConfig, ...] = ()
     mode: str | None = None
     previous_batch: Path | None = None
+    previous_device: dict | None = None
     sound: SoundCheck | None = None
 
 
@@ -221,6 +222,8 @@ def _duration_input(value: object, name: str) -> str:
         raise ConfigError(f"{name} must be a duration string or seconds")
     return value.strip()
 
+
+PRODUCTION_REPEAT_SECONDS = 90 * 60
 
 # Modes set a capture window. They never lower the profile's evidence limits.
 ACCEPTANCE_WINDOWS = {

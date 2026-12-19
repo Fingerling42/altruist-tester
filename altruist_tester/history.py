@@ -7,7 +7,12 @@ from datetime import datetime
 from pathlib import Path
 
 from altruist_tester.artifacts import load_summary
-from altruist_tester.config import ACCEPTANCE_WINDOWS, BATCH_DEVICE_MODELS, parse_mac
+from altruist_tester.config import (
+    ACCEPTANCE_WINDOWS,
+    BATCH_DEVICE_MODELS,
+    PRODUCTION_REPEAT_SECONDS,
+    parse_mac,
+)
 from altruist_tester.parsers.build_events import commit_id
 
 
@@ -174,6 +179,9 @@ def quality_lines(attempts: list[dict]) -> Iterator[str]:
                 prior = previous.get((row["previous"], key), "UNKNOWN")
                 repeats.append(f"{prior}->{result}")
             if row["batch_id"]:
+                # Recovery repeats take 90 min even after a shorter production.
+                if mode == "production" and row["reason"] == "SENSOR_RECOVERY_RETEST":
+                    key = row["slot"], mac, PRODUCTION_REPEAT_SECONDS
                 previous[row["batch_id"], key] = result
         passed = sum(outcome == "PASS" for outcome in first.values())
         yield (

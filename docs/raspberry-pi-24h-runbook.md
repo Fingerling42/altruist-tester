@@ -189,8 +189,9 @@ uv run altruist-tester batch --config pair.toml --wait-port
    the image. Several messages can describe the same incident. A quick
    check cannot clear a unit for shipment.
 5. For a single-slot repeat, substitute the previous batch directory and the
-   exact slot name from its report. Keep the model, MAC, mode and duration
-   unchanged. Confirm the current port and profile, then remove `--dry-run`.
+   exact slot name from its report. Keep the model, MAC and mode unchanged.
+   Match the duration except for a [sensor recovery repeat](#repeating-a-recovered-sensor-cycle).
+   Confirm the current port and profile, then remove `--dry-run`.
    Review the linked reports together. Never combine partial windows.
 
 ```bash
@@ -216,8 +217,8 @@ For a shift review, run `uv run altruist-tester history --runs-dir runs`.
 Keep each batch or standalone capture only once in the chosen directory.
 Check incomplete records before comparing first PASS by model and mode.
 Compare linked repeats with their original results. Only explicit links to
-an earlier matching batch ID, slot, MAC, duration, mode and model establish
-the previous outcome. A repeat outside this archive starts from UNKNOWN.
+an earlier matching batch ID, slot, MAC, mode, model and required repeat
+duration establish the previous outcome. A repeat outside this archive starts from UNKNOWN.
 An independent later run does not establish a retry link. Check per-unit
 reports for firmware and profile changes. Match the `USB=` path in a unit's
 history to the group totals for that stand. Keep the computer, hub location
@@ -811,6 +812,36 @@ or replace a separately scheduled burn-in. Short programming checks may
 legitimately retain coverage WARN. Review the selected debug firmware's v2
 and driver-success telemetry before using hardware results for acceptance.
 
+
+## Repeating a recovered sensor cycle
+
+1. Look for `SENSOR_RECOVERY_RETEST` on a production slot. Match
+   `acceptance.sensor_incident` to the device journal and
+   `measurement_coverage.recovery`. One physical acquisition can affect
+   multiple metrics or both BME680 channels. All affected channels need a
+   recovery timestamp and three consecutive fresh readings within their
+   timing limits. Only warnings explained by this cycle may remain.
+2. Set `[batch]` to `mode = "production"` and `duration = "90m"`. Keep
+   the required Map route and any selected sound check with the same
+   threshold and a fresh cue. Use the single-slot command above with
+   `--previous-batch` pointing to the original batch. Check the dry run,
+   then repeat from power off with `--wait-port`.
+3. Use the slot decision in the new batch report. The nested run describes
+   the latest capture alone. A clean PASS with verified identity, power-on
+   and at least 5400 seconds of actual capture closes the incident
+   (`SENSOR_RECOVERY_CLEARED`). Check `capture_elapsed_seconds` in the
+   summary. Time waiting for the USB port does not count.
+4. A repeated failure of the same channel gives FAIL. Another affected
+   channel requires HOLD unless an independent failure already gives FAIL.
+   An earlier FAIL or HOLD still requires review. Technical verdicts and
+   exit codes describe the current capture. A technical WARN can therefore
+   accompany a linked FAIL. Preserve both reports and check history.
+
+An unconfirmed startup error, incomplete evidence, missed UART data or
+an unrelated warning cannot qualify for this exception. A failure at the
+end of a capture retains its original decision even if a later capture
+shows recovery. Keep quick checks separate. For a display or SD incident,
+document the visual or readback checks in the unit record for manual review.
 
 ## Urban sound check
 

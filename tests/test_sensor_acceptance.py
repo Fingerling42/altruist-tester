@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from altruist_tester.acceptance import assess_capture, confirmed_recovery
 from altruist_tester.rules.engine import RuleEngineConfig, evaluate_rules
 from altruist_tester.samples import SensorSampleRecord, SensorSampleSeries
 from altruist_tester.sensor_acceptance import (
@@ -480,7 +481,108 @@ def test_recovery_requires_consecutive_fresh_timely_channel_readings(gap, step, 
     assert ("SENSOR_ERROR_BUDGET", "fail") in codes(tracker)
 
 
-def test_gas_recovery_counts_physical_cycles_while_voc_is_warming():
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("one", "SENSOR_RECOVERY_RETEST"),
+        ("early", "SENSOR_RECOVERY_REVIEW"),
+        ("other_sensor", "SENSOR_RECOVERY_REVIEW"),
+        ("independent_gap", "SENSOR_RECOVERY_REVIEW"),
+        ("two", "SENSOR_ERROR_BUDGET"),
+        ("late", "SENSOR_RECOVERY_REVIEW"),
+        ("other_warn", "SENSOR_RECOVERY_REVIEW"),
+        ("other_fail", "PANIC"),
+        ("no_power", "POWER_ON_UNCONFIRMED"),
+        ("end", "SENSOR_METRIC_UNRECOVERED"),
+    ],
+)
+def test_one_failed_acquisition_in_production(case, expected):
+    tracker = SensorObservationTracker(capture_started_at=START)
+    initial = slow()
+    feed(tracker, initial)
+    data = fail_cycle(initial, at=301000, recover=False)
+    feed(tracker, data, 301)
+    cycles = {"end": 0, "early": 2}.get(case, 6)
+    for i in range(cycles):
+        gap = (
+            360000
+            if (case == "late" and i == 5) or (case == "independent_gap" and i == 1)
+            else 300000
+        )
+        if i == 0:
+            failures = data["_observations"]["failures"]
+            data = slow(at=601000, seq=2)
+            meta = data["_observations"]
+            meta.update(
+                snapshot_seq=3,
+                cycle_seq=3,
+                failures=failures,
+            )
+            meta["channels"]["main"].update(
+                cycles_total=3,
+                failed_total=1,
+                last_failed_ms=301000,
+                last_recovered_ms=601000,
+            )
+        else:
+            data = recovered_reading(data, gap)
+        feed(tracker, data, data["_observations"]["time_ms"] / 1000)
+    if case == "two":
+        data = fail_cycle(data, at=2401000)
+        feed(tracker, data, 2402)
+    if case == "other_sensor":
+        sds = slow("SDS", at=2101000)
+        feed(tracker, sds, 2101)
+        feed(tracker, fail_cycle(sds, at=2102000), 2103)
+    elapsed = data["_observations"]["time_ms"] / 1000
+    mac = initial["_observations"]["device_id"]
+    report = tracker.as_dict()
+    timing = cadence(tracker, elapsed).as_dict()
+    findings = results(tracker, elapsed)
+    for row in timing["findings"]:
+        if row["status"] == "warn":
+            findings.append(
+                dict(
+                    rule="sensor_cadence",
+                    severity="warn",
+                    code=f"SENSOR_CADENCE_{row['sensor'].upper()}_{row['metric'].upper()}_WARN",
+                )
+            )
+    if case == "other_fail":
+        findings.append(dict(rule="keyword_alerts", severity="fail", code="PANIC"))
+    elif case == "other_warn":
+        findings.append(
+            dict(rule="upload_health", severity="warn", code="LEGACY_ATTEMPT_MISSING")
+        )
+    details = dict(
+        findings=findings,
+        verdict="WARN"
+        if not any(f["severity"] == "fail" for f in findings)
+        else "FAIL",
+        device_identity=dict(usb_device_id=mac, serial_log_device_ids=[mac]),
+        firmware_build=dict(
+            last_build_event=dict(
+                model="urban", channel="testing", profile="debug", commit="1234567"
+            )
+        ),
+        sensor_observations=report,
+        sensor_cadence=timing,
+        measurement_coverage=measurement_coverage(report, 5400),
+        startup=dict(status="reset" if case == "no_power" else "power_on"),
+    )
+    result = assess_capture("production", "urban", mac, details)
+    assert result["reason"] == expected
+    if case == "one":
+        assert (
+            result["decision"] == "RETEST"
+            and result["sensor_incident"]["cycle_seq"] == 2
+        )
+        assert len([f for f in findings if f["rule"] == "sensor_cadence"]) == 3
+        assert assess_capture("quick", "urban", mac, details)["reason"] != expected
+
+
+@pytest.mark.parametrize("fresh_count", [2, 3])
+def test_gas_recovery_counts_physical_cycles_while_voc_is_warming(fresh_count):
     tracker = SensorObservationTracker(capture_started_at=START)
     first = gas_cycle(1, "warming", 0)
     feed(tracker, first)
@@ -490,7 +592,7 @@ def test_gas_recovery_counts_physical_cycles_while_voc_is_warming():
     )
     feed(tracker, failed, 300)
     assert ("SENSOR_READ_UNRECOVERED", "fail") in codes(tracker, 300)
-    for i in [3, 4]:
+    for i in range(3, 3 + fresh_count):
         fresh = gas_cycle(i, "warming", 0)
         meta = fresh["_observations"]
         meta["failures"] = failed["_observations"]["failures"]
@@ -505,11 +607,18 @@ def test_gas_recovery_counts_physical_cycles_while_voc_is_warming():
             if name not in VOC_ESTIMATES:
                 row["observation"]["seq"] -= 1
         feed(tracker, fresh, (i - 1) * 300)
-    coverage = measurement_coverage(tracker.as_dict(), 900)
-    assert coverage["gas_readings"]["valid"] == 3
+    elapsed = (1 + fresh_count) * 300
+    coverage = measurement_coverage(tracker.as_dict(), elapsed)
+    assert coverage["gas_readings"]["valid"] == 1 + fresh_count
     assert coverage["gas_readings"]["unavailable"] == 1
-    assert coverage["recovery"]["BME680.gas"]["timely_streak"] == 2
-    assert ("SENSOR_READ_RECOVERED", "warn") in codes(tracker, 900)
+    assert coverage["recovery"]["BME680.gas"]["timely_streak"] == fresh_count
+    assert ("SENSOR_READ_RECOVERED", "warn") in codes(tracker, elapsed)
+    (record,) = failed["_observations"]["failures"]["recent"]
+    incident = dict(sensor="BME680", **record)
+    assert set(coverage["recovery"]) == {"BME680.gas", "BME680.environment"}
+    assert confirmed_recovery(incident, coverage["recovery"]) == (fresh_count == 3)
+    del coverage["recovery"]["BME680.environment"]
+    assert not confirmed_recovery(incident, coverage["recovery"])
 
 
 def test_gas_and_environment_budgets_independent_and_joint_failure_not_multiplied():

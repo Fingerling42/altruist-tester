@@ -33,6 +33,9 @@ repeats and incomplete captures. Append rows as needed.
 
 - [ ] Match BOOT, HEALTH, BUILD, MAC, full profile and required sensor coverage.
   Review interruptions and earlier failures. Document the fix and retest.
+- [ ] For `SENSOR_RECOVERY_RETEST`, record the sensor, failed cycle, recovery
+  and the linked 90-minute production result. Verify `SENSOR_RECOVERY_CLEARED`
+  in the batch report and review independent holds and failures separately.
 - [ ] Urban microphone — record activity alone or [activity plus sound](raspberry-pi-24h-runbook.md#urban-sound-check).
   For sound, record position, source, volume, actual playback times, minimum
   rise and all three medians from `measurement_coverage.sound`. Check SDS pauses.

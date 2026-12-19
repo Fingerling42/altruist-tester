@@ -1069,7 +1069,7 @@ def _write_batch_report(
     if artifacts.config.previous_batch:
         lines.append(f"Previous batch: {artifacts.config.previous_batch}")
         lines.append(
-            "Review prior decisions separately. This attempt does not clear them."
+            "Only SENSOR_RECOVERY_CLEARED closes a single recovered sensor incident."
         )
     if message is not None:
         lines.extend(["", message])

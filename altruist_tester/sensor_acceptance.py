@@ -212,6 +212,13 @@ class SensorAcceptanceLedger:
             # Init failures do not invent measurement cycles, but their observed
             # recovery still cannot erase the diagnostic history.
             if channel["state"] == "error":
+                if not any(
+                    name in r["channels"]
+                    and r["reason"] == channel["reason"]
+                    and r["at_ms"] == channel["last_failed_ms"]
+                    for r in snapshot["failures"]["recent"]
+                ):
+                    ledger["unattributed_error"] = True
                 self.note(
                     (key, name, "observed_error"),
                     "warn",
@@ -240,13 +247,28 @@ class SensorAcceptanceLedger:
                     ),
                 )
                 measured = item["measured_ms"]
+                channel = snapshot["channels"][metric_channel(sensor, item["metric"])]
+                failed_at = channel["last_failed_ms"]
+                limit = snapshot["settings"]["measurement_interval_ms"] + 60000
                 if measured is not None:
                     age = (now - measured) / 1000
                     metric["max_gap_seconds"] = max(metric["max_gap_seconds"], age)
+                    if now - measured >= limit and not (
+                        failed_at is not None
+                        and measured < failed_at < measured + limit
+                        and now - failed_at < limit
+                    ):
+                        metric["independent_gap"] = True
                 if item["seq"] > metric["last_seq"]:
                     old = metric["last_measured_ms"]
                     if old is not None:
                         if item["seq"] == metric["last_seq"] + 1:
+                            if measured - old >= limit and not (
+                                failed_at is not None
+                                and old < failed_at < old + limit
+                                and 0 < measured - failed_at < limit
+                            ):
+                                metric["independent_gap"] = True
                             metric["max_gap_seconds"] = max(
                                 metric["max_gap_seconds"], (measured - old) / 1000
                             )
