@@ -11,6 +11,13 @@ from altruist_tester.parsers.boot_events import parse_key_value_fields
 _BUILD_RE = re.compile(r"^\[BUILD\]\s+(?P<fields>.+?)\s*$")
 
 
+def commit_id(value: object) -> str | None:
+    """Return a normalized hexadecimal revision for a reported build."""
+    if isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{7,40}", value):
+        return value.lower()
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class BuildEvent:
     """Parsed firmware build identity from one ``[BUILD]`` line."""

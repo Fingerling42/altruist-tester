@@ -8,6 +8,7 @@ from pathlib import Path
 
 from altruist_tester.artifacts import load_summary
 from altruist_tester.config import ACCEPTANCE_WINDOWS, BATCH_DEVICE_MODELS, parse_mac
+from altruist_tester.parsers.build_events import commit_id
 
 
 def build_commit(summary: dict) -> str:
@@ -19,11 +20,7 @@ def build_commit(summary: dict) -> str:
         if isinstance(event, dict)
         else summary.get("firmware_commit")
     )
-    return (
-        commit
-        if isinstance(commit, str) and re.fullmatch(r"[a-fA-F0-9]{7,40}", commit)
-        else "unknown"
-    )
+    return commit_id(commit) or "unknown"
 
 
 def _attempt(summary: dict, device: dict, path: Path) -> dict:

@@ -3,6 +3,7 @@
 from datetime import datetime
 from typing import Any
 
+from altruist_tester.parsers.build_events import commit_id
 from altruist_tester.sensor_contract import VOC_ESTIMATES
 from altruist_tester.serial_logger import SerialLogStats
 
@@ -172,7 +173,7 @@ def assess_capture(
         not ids
         or not build.get("model")
         or build.get("profile") != "debug"
-        or build.get("commit") in (None, "", "unknown")
+        or commit_id(build.get("commit")) is None
     ):
         return decision(
             mode, "HOLD", "BUILD_OR_ID_MISSING", "Confirm MAC and request debug BUILD"

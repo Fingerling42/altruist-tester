@@ -161,7 +161,9 @@ uv run altruist-tester batch --config pair.toml --wait-port
    delay and the apparent prior uptime at capture start. Inspect `startup`
    for reset cause, first uptime and host receipt times. If BUILD is missing,
    request a status snapshot from that device's web UI during capture.
-   A repeated identical BUILD is fine. If BOOT was missed or the unit was
+   For `BUILD_OR_ID_MISSING`, confirm the MAC and check the reported commit
+   (7–40 hexadecimal digits) against the intended firmware. A repeated
+   identical BUILD is fine. If BOOT was missed or the unit was
    reset via USB, repeat production from power-on. Preserve other failures.
    A release build cannot supply the required measurements.
 4. Read the action for each slot in `batch_report.txt`. For RETEST check

@@ -317,6 +317,20 @@ def test_production_correlates_boot_and_health_even_with_repeated_build(case, st
     assert assess_capture("production", "urban", MAC, details)["decision"] == "FAIL"
 
 
+@pytest.mark.parametrize("commit", [None, "unknown", "bad!sha", "123", "a" * 41])
+def test_unidentified_build_never_passes_or_clears_a_device_failure(commit):
+    from altruist_tester.history import build_commit
+
+    details = capture()
+    details["firmware_build"]["last_build_event"]["commit"] = commit
+    assert build_commit(details) == "unknown"
+    for mode in ("quick", "production", "soak"):
+        result = assess_capture(mode, "urban", MAC, details)
+        assert (result["decision"], result["reason"]) == ("HOLD", "BUILD_OR_ID_MISSING")
+    details["findings"] = capture(BUDGET)["findings"]
+    assert assess_capture("production", "urban", MAC, details)["decision"] == "FAIL"
+
+
 def test_production_requires_known_channel_even_for_debug():
     details = capture()
     details["firmware_build"]["last_build_event"].pop("channel")

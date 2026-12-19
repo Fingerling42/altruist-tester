@@ -13,7 +13,7 @@ from collections import Counter
 from dataclasses import dataclass
 from html.parser import HTMLParser
 
-from altruist_tester.parsers.build_events import parse_build_event
+from altruist_tester.parsers.build_events import commit_id, parse_build_event
 from altruist_tester.parsers.dev_metrics import parse_health_line
 from altruist_tester.parsers.sensor_values import parse_sensor_values
 
@@ -69,12 +69,6 @@ def device_id(value: object) -> str | None:
         return None
     value = re.sub(r"[:.-]", "", value).upper()
     return value if len(value) == 12 else None
-
-
-def commit_id(value: object) -> str | None:
-    if isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{7,40}", value):
-        return value.lower()
-    return None
 
 
 def safe_fields(text: str) -> dict:

@@ -29,7 +29,6 @@ from altruist_tester.diagnostic_checks import (
     LogPage,
     State,
     UartSummary,
-    commit_id,
     device_id,
     persistence_check,
     reboot_check,
@@ -37,6 +36,7 @@ from altruist_tester.diagnostic_checks import (
     safe_fields,
     uart_check,
 )
+from altruist_tester.parsers.build_events import commit_id
 
 
 class CheckError(Exception):
