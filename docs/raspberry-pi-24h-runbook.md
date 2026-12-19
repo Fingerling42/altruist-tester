@@ -492,11 +492,19 @@ The single-device progress counter `health` also counts parsed `[HEALTH]` record
 these counts do not establish sensor validity.
 The last Wi-Fi HEALTH state includes its age; `unknown` means no observation,
 and `OK` does not prove IP readiness or sustained stability. HEALTH contains
-runtime/link counters and optional reset context, as described in the
+runtime/link counters, device time and optional reset context, as described in the
 [health contract](sensor-log-patterns.md#health-contract). A silent open port
 does not establish AP mode or a Wi-Fi failure. Worker failures include the exit
 code and diagnostics on this console. Snapshots have `status_age` so stale status
 is visible. Total batch time has no percentage because capture starts differ.
+
+For intermittent upload errors, check host time synchronization and the
+reported `host receipt minus device (s)`. A positive value means the host
+recorded a later second. Inspect individual `dev_metrics` timestamps in
+`events.jsonl` around failed sends. Consider network time setup on the
+device, whole-second rounding, USB buffering and host delays. Check the
+service logs separately. The time difference cannot establish the cause
+of an HTTP response or confirm delivery.
 
 Output remains line-oriented when redirected to a file. Each slot's
 `worker.progress.json` is a bounded atomic status snapshot, separate from the

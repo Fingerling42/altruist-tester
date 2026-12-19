@@ -157,6 +157,10 @@ Repeating a consistent BUILD via status can identify the firmware but cannot
 recover missing startup evidence. An otherwise clean capture without power-on
 evidence requires a repeat. Quick and soak also report the startup evidence.
 
+With debug HEALTH device timestamps, check `startup.host_minus_device_s` in
+run and batch summaries when investigating network failures. Whole-second
+differences include buffering and transfer time. They never affect the verdict.
+
 Read `measurement_coverage` in the run and batch summaries. For each slow
 metric the report compares fresh capture readings with the number of complete
 configured periods in the requested duration (17/18 is 94.4%). This is a

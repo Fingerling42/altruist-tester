@@ -122,11 +122,18 @@ def _map_lines(sends: dict | None) -> Iterator[str]:
 
 
 def _startup_line(startup: dict) -> str:
-    return (
+    line = (
         f"Startup: {startup['status']}, BOOT {startup['boot']}, "
         f"reset {startup['reset_reason']} ({startup['reset_code']}), "
         f"first HEALTH uptime (s) {startup['first_uptime_sec']}"
     )
+    if clock := startup.get("host_minus_device_s"):
+        line += (
+            f", host receipt minus device (s): first={clock['first']}, "
+            f"last={clock['last']}, range={clock['min']}..{clock['max']} "
+            f"({clock['count']} HEALTH)"
+        )
+    return line
 
 
 def _measurement_lines(coverage: dict | None) -> Iterator[str]:

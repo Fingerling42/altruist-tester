@@ -661,6 +661,7 @@ def test_capture_raw_serial_writes_dev_metrics_events(tmp_path):
         "prev_free_heap": 0,
         "last_section_id": 0,
         "last_section": "Idle/MainLoop",
+        "unix_s": None,
     }
 
 

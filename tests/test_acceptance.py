@@ -331,6 +331,26 @@ def test_unidentified_build_never_passes_or_clears_a_device_failure(commit):
     assert assess_capture("production", "urban", MAC, details)["decision"] == "FAIL"
 
 
+def test_health_clock_discrepancies_stay_separate_from_uptime_and_boot():
+    from altruist_tester.artifacts import _startup_line
+
+    records = (
+        dict(boot=1, ts="2026-01-01T02:00:15.800+02:00", unix_s=1767225600),
+        dict(boot=1, ts="2026-01-01T00:01:00Z", unix_s=None),
+        dict(boot=1, ts="2026-01-01T00:02:00Z", unix_s=1767225721),
+        dict(boot=1, ts="2026-01-01T00:03:00Z", unix_s=1767225780),
+    )
+    stats = SerialLogStats(lines_read=4, bytes_read=500, dev_metrics_records=records)
+    result = startup_evidence(stats, 600)
+    assert result["status"] == "boot_missing"
+    assert result["host_minus_device_s"] == dict(
+        count=3, first=15, last=0, min=-1, max=15
+    )
+    assert "range=-1..15 (3 HEALTH)" in _startup_line(result)
+    records[-1]["boot"] = 2
+    assert "host_minus_device_s" not in startup_evidence(stats, 600)
+
+
 def test_production_requires_known_channel_even_for_debug():
     details = capture()
     details["firmware_build"]["last_build_event"].pop("channel")

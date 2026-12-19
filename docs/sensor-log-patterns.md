@@ -126,7 +126,7 @@ Freshness and deduplication are checked separately.
 Observed serial shape:
 
 ```text
-[HEALTH] uptime=3600 boot=4 heap=219584 rssi=-62 tx=12 errors=0 wifi=1 wifi_errors=0 sensor_errors=0 sd_errors=0 reset_reason=power_on_reset reset_code=1 crash_valid=0 prev_uptime=0 prev_heap=0 last_section_id=0 last_section=Idle/MainLoop
+[HEALTH] uptime=3600 boot=4 heap=219584 rssi=-62 tx=12 errors=0 wifi=1 wifi_errors=0 sensor_errors=0 sd_errors=0 unix_s=1797643600 reset_reason=power_on_reset reset_code=1 crash_valid=0 prev_uptime=0 prev_heap=0 last_section_id=0 last_section=Idle/MainLoop
 ```
 
 Parser guidance:
@@ -139,6 +139,12 @@ Parser guidance:
   missing.
 - Let the UART log contract warn separately when reset context is absent
   from both `[BOOT]` and `[HEALTH]`.
+- `unix_s` reports device wall time in whole Unix seconds (1–10 decimal
+  digits). Retain zero. Missing or invalid values yield null. For a single
+  observed boot counter and at most one BOOT event, `startup.host_minus_device_s`
+  summarizes each whole UTC receipt second minus the corresponding device
+  second, with count, first, last, minimum and maximum. Missing samples are
+  omitted. This evidence is independent of uptime, freshness and power-on.
 
 The `dev_metrics` event type and summary keys `dev_metrics_*` / `last_dev_metrics`
 refer to parsed `[HEALTH]` records containing runtime/link counters and optional

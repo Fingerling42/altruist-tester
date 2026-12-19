@@ -56,6 +56,20 @@ def startup_evidence(stats: SerialLogStats, startup_window_seconds: int) -> dict
             status = "power_on"
         else:
             status = "reset"
+    if len(boots) <= 1 and len({row.get("boot") for row in health}) == 1:
+        offsets = [
+            int(datetime.fromisoformat(row["ts"]).timestamp()) - row["unix_s"]
+            for row in health
+            if row.get("unix_s") is not None and row.get("ts")
+        ]
+        if offsets:
+            evidence["host_minus_device_s"] = dict(
+                count=len(offsets),
+                first=offsets[0],
+                last=offsets[-1],
+                min=min(offsets),
+                max=max(offsets),
+            )
     return {"status": status, "first_uptime_sec": uptime, **evidence}
 
 
