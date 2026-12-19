@@ -227,6 +227,11 @@ files interrupt comparison with exit 2.
 
 Compare `map_sends` across slots. Check CPS and legacy attempts, HTTP
 codes, interrupted sequences and fallback successes. Keep datalog separate.
+For a datalog HOLD, check whether any attempts were recorded and look for
+RPC code counts in the unit and batch reports. Check the configured account,
+subscription and node response. For example, if RPC 1010 accompanies
+`Invalid Transaction`, check the specific rejection before concluding the
+account is underfunded. An RPC rejection alone does not diagnose hardware.
 For unclassified events verify the debug build and UART continuity. For
 401/403 check time, endpoint and authorization. For repeated 5xx responses
 across devices compare UTC timestamps in `events.jsonl` and check the service

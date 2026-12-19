@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 
@@ -26,6 +27,7 @@ class UploadChannelStats:
     last_reason: str | None = None
     targets: set[str] = field(default_factory=set)
     failure_reasons: dict[str, int] = field(default_factory=dict)
+    rpc_codes: Counter[str] = field(default_factory=Counter)
     warning_reasons: dict[str, int] = field(default_factory=dict)
     _current_consecutive_failures: int = 0
     _outcomes: int = 0
@@ -83,6 +85,14 @@ class UploadChannelStats:
             self._current_consecutive_failures = 0
             return
         if event.status == "failure":
+            fields = event.raw_fields or {}
+            code = fields.get("code", "")
+            if (
+                self.channel == "datalog"
+                and fields.get("reason") == "rpc_error"
+                and re.fullmatch(r"-?[1-9][0-9]{0,9}", code)
+            ):
+                self.rpc_codes[code] += 1
             self.failures += 1
             self._outcomes += 1
             self._pending_attempt = False
@@ -116,6 +126,7 @@ class UploadChannelStats:
             "last_reason": self.last_reason,
             "targets": sorted(self.targets),
             "failure_reasons": dict(sorted(self.failure_reasons.items())),
+            **({"rpc_codes": dict(self.rpc_codes)} if self.rpc_codes else {}),
             "warning_reasons": dict(sorted(self.warning_reasons.items())),
         }
 

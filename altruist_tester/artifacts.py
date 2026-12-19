@@ -121,6 +121,11 @@ def _map_lines(sends: dict | None) -> Iterator[str]:
         yield f"Unclassified Map events: {sends['unclassified_events']}"
 
 
+def _rpc_line(channel: dict) -> str:
+    codes = channel.get("rpc_codes", {})
+    return " ".join(f"RPC {code} x{count}" for code, count in sorted(codes.items()))
+
+
 def _startup_line(startup: dict) -> str:
     line = (
         f"Startup: {startup['status']}, BOOT {startup['boot']}, "
@@ -541,6 +546,8 @@ def _append_final_report_details(lines: list[str], details: dict[str, Any]) -> N
                     f"success_rate={success_rate_text}, "
                     f"health_checks={channel.get('health_checks', 0)})"
                 )
+                if rpc := _rpc_line(channel):
+                    lines.append(f"  {rpc}")
 
 
 @dataclass(slots=True)
@@ -947,6 +954,8 @@ def _append_batch_report_device_details(
             f"  Datalog: {datalog.get('attempts')} attempts, "
             f"{datalog.get('successes')} successes, {datalog.get('failures')} failures"
         )
+        if rpc := _rpc_line(datalog):
+            lines.append(f"  {rpc}")
     lines.extend(f"  {line}" for line in _snapshot_lines(device.get("snapshot_counts")))
     lines.extend(
         f"  {line}" for line in _measurement_lines(device.get("measurement_coverage"))

@@ -105,6 +105,29 @@ def confirmed_failure(f: dict[str, Any]) -> bool:
     )
 
 
+def _upload_action(details: dict, finding: dict) -> str | None:
+    channels = details.get("upload_health", {}).get("channels", {})
+    if finding.get("rule") != "upload_health" and finding.get("code") not in {
+        "LOG_CONTRACT_DATALOG_UPLOAD_MISSING",
+        "LOG_CONTRACT_CONNECTIVITY_UPLOAD_MISSING",
+    }:
+        return None
+    actions = []
+    for name, check in (
+        ("connectivity", "Map routes, clocks and service"),
+        ("datalog", "datalog account, RWS subscription and RPC results"),
+    ):
+        channel = channels.get(name, {})
+        if channel.get("status") in {"warn", "fail"}:
+            counts = (
+                f"{channel['successes']}/{channel['attempts']} succeeded"
+                if channel["attempts"]
+                else "no attempts observed"
+            )
+            actions.append(f"{check} ({counts})")
+    return "Check " + " and ".join(actions) if actions else None
+
+
 def assess_capture(
     mode: str, model: str, expected_mac: str, details: dict[str, Any]
 ) -> dict[str, Any]:
@@ -231,7 +254,11 @@ def assess_capture(
                 "Check sensor activity and repeat this slot",
             )
         return decision(
-            mode, "HOLD", first["code"], "Review the failed check and its prerequisites"
+            mode,
+            "HOLD",
+            first["code"],
+            _upload_action(details, first)
+            or "Review the failed check and its prerequisites",
         )
     sd = details.get("sd_diagnostics", {})
     if sd.get("reported_write_failures"):
@@ -281,7 +308,8 @@ def assess_capture(
             mode,
             "HOLD",
             findings[0]["code"] if findings else "REVIEW",
-            "Review remaining findings",
+            _upload_action(details, findings[0] if findings else {})
+            or "Review remaining findings",
         )
     if model == "insight" and gas.get("updated", 0) < 3:
         return decision(

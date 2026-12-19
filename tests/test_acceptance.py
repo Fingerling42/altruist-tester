@@ -470,6 +470,34 @@ def test_run_errors_preserve_exit_and_give_action(monkeypatch, tmp_path, case, a
     assert action in result.output and action in (run / "report.txt").read_text()
 
 
+@pytest.mark.parametrize("severity", ["fail", "warn"])
+@pytest.mark.parametrize("channel", ["connectivity", "datalog", "both"])
+def test_upload_hold_identifies_affected_channels_without_echoing_responses(
+    severity, channel
+):
+    details = capture((severity, "upload_health", "UPLOAD_TOO_FEW_SUCCESSES"))
+    details["upload_health"] = {
+        "channels": {
+            name: dict(
+                status=severity if channel in (name, "both") else "ok",
+                successes=0,
+                attempts=8 if name == "datalog" else 0,
+                failure_reasons={"private response": 1},
+            )
+            for name in ("connectivity", "datalog")
+        }
+    }
+    result = assess_capture("production", "urban", MAC, details)
+    assert result["decision"] == "HOLD"
+    assert result["reason"] == "UPLOAD_TOO_FEW_SUCCESSES"
+    action = result["action"]
+    assert ("datalog" in action and "0/8" in action) == (channel != "connectivity")
+    assert ("Map routes" in action and "no attempts" in action) == (
+        channel != "datalog"
+    )
+    assert "private" not in action
+
+
 def test_mode_from_generator_to_batch_worker_and_report(monkeypatch, tmp_path):
     config = tmp_path / "batch.toml"
     output = tmp_path / "runs"

@@ -12,6 +12,26 @@ def _stats(*events: UploadEvent) -> UploadStats:
     return stats
 
 
+def test_datalog_rpc_counts_exclude_other_channels_and_non_numeric_details():
+    lines = [
+        "[DATALOG] failed reason=rpc_error code=1010 message=Invalid Transaction",
+        "[DATALOG] failed reason=rpc_error code=1010 message=untrusted text",
+        "[DATALOG] failed reason=rpc_error code=-32000",
+        "[DATALOG] failed reason=rpc_error code=0",
+        "[DATALOG] failed reason=rpc_error code=unknown",
+        "[DATALOG] failed reason=client_error code=1010",
+        "[CONNECTIVITY] failed channel=sensors-connectivity seq=8 "
+        "reason=rpc_error code=1010",
+    ]
+    stats = _stats(*(parse_upload_event(line) for line in lines))
+    expected = {"1010": 2, "-32000": 1}
+    assert stats.as_dict()["datalog"]["rpc_codes"] == expected
+    report = check_upload_health(stats).as_dict()
+    assert report["status"] == "ok"
+    assert report["channels"]["datalog"]["rpc_codes"] == expected
+    assert "rpc_codes" not in report["channels"]["connectivity"]
+
+
 def test_check_upload_health_skips_disabled_channels():
     report = check_upload_health(
         _stats(

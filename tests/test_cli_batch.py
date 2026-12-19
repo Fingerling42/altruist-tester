@@ -1029,6 +1029,7 @@ def test_batch_report_lists_all_device_findings(monkeypatch, tmp_path):
                             "attempts": 1,
                             "failures": 1,
                             "successes": 0,
+                            "rpc_codes": {"1010": 1},
                             "last_reason": "unverified response",
                         }
                     }
@@ -1079,10 +1080,12 @@ def test_batch_report_lists_all_device_findings(monkeypatch, tmp_path):
     assert "17/18 (94.4%) fresh per metric" in report
     assert "Map legacy: 2 attempts, 2 successes" in report
     assert "Datalog: 1 attempts, 0 successes, 1 failures" in report
+    assert "RPC 1010 x1" in report and "unverified response" not in report
     assert summary["devices"][0]["datalog"] == {
         "attempts": 1,
         "successes": 0,
         "failures": 1,
+        "rpc_codes": {"1010": 1},
     }
     assert "SDS.main: 1 failed cycle(s) (timeout, 0 unseen)" in report
     assert "recovery at 1223456 ms, 3 consecutive timely readings" in report

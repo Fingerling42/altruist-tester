@@ -63,6 +63,7 @@ class UploadChannelReport:
     max_consecutive_failures: int
     targets: tuple[str, ...]
     failure_reasons: dict[str, int]
+    rpc_codes: dict[str, int]
     warning_reasons: dict[str, int]
     findings: tuple[UploadFinding, ...]
     message: str
@@ -90,6 +91,7 @@ class UploadChannelReport:
             "max_consecutive_failures": self.max_consecutive_failures,
             "targets": list(self.targets),
             "failure_reasons": self.failure_reasons,
+            **({"rpc_codes": self.rpc_codes} if self.rpc_codes else {}),
             "warning_reasons": self.warning_reasons,
             "findings": [finding.as_dict() for finding in self.findings],
             "message": self.message,
@@ -266,6 +268,7 @@ def _check_channel(
         max_consecutive_failures=stats.max_consecutive_failures,
         targets=tuple(sorted(stats.targets)),
         failure_reasons=dict(sorted(stats.failure_reasons.items())),
+        rpc_codes=dict(stats.rpc_codes),
         warning_reasons=dict(sorted(stats.warning_reasons.items())),
         findings=findings,
         message=message,

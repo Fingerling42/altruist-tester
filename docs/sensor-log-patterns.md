@@ -257,6 +257,12 @@ inferred from a host, PAYLOAD, PROTO or HTTP status code alone. A route's
 raw event counts can include orphan outcomes. Missing entire sequences
 cannot be reconstructed from this summary.
 
+For datalog failures with `reason=rpc_error`, the tester counts nonzero
+signed decimal RPC codes (up to ten digits) in `rpc_codes` when present.
+The firmware uses zero when it cannot extract a code. The compact batch
+entry under `datalog` excludes response messages. The counts are diagnostic
+and do not add upload attempts or change thresholds.
+
 ## Runtime keyword alerts
 
 Only these complete EPD maintenance lines are exempt from WATCHDOG matching

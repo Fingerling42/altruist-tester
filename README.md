@@ -252,6 +252,9 @@ Run and batch summaries record `mode`. Final per-device `acceptance` contains
 The text report shows coverage and fresh cadence counts before detailed evidence.
 The batch adds `acceptance_counts` separately from technical verdict counts.
 Configuration errors before artifact creation return 2 without a device result.
+For an upload HOLD, the action names affected channels and their success
+counts. Datalog RPC error codes are counted separately from Map HTTP
+responses. The code alone cannot identify the cause of the rejection.
 Use the [stand procedure](docs/raspberry-pi-24h-runbook.md#acceptance-on-the-stand)
 and keep a separate [unit acceptance record](docs/unit-acceptance.md)
 with the label, attempts, manual checks and final release evidence.

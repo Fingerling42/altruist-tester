@@ -708,7 +708,9 @@ def _batch_device_entry(device_result: dict[str, object]) -> dict[str, object]:
         "map_sends": device_result.get("map_sends"),
         "firmware_commit": device_result.get("firmware_commit"),
         "datalog": {
-            k: datalog[k] for k in ("attempts", "successes", "failures") if k in datalog
+            k: datalog[k]
+            for k in ("attempts", "successes", "failures", "rpc_codes")
+            if k in datalog
         },
         "gas_probe": device_result.get("gas_probe"),
         "sd_diagnostics": device_result.get("sd_diagnostics"),
