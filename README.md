@@ -32,8 +32,10 @@ Debug with missing signals remains **FAIL / exit 1**. Missing
 BUILD does not imply release: normal strict rules and the existing missing-BUILD
 warning apply. Missing profile metadata also warns; unknown explicit profiles
 or conflicting BUILD identity fields exit 2. Stable/Testing never selects a
-profile. Late BUILD is used for this decision and retains the startup warning
-when normal rules run. Prepare debug firmware before a new acceptance capture;
+profile. Debug firmware repeats BUILD after periodic HEALTH, normally once
+a minute. A first BUILD beyond the startup window retains the startup warning.
+Repeated BUILD identifies the image even on late attachment. A missing BOOT
+still leaves power-on unconfirmed. Prepare debug firmware before a new acceptance capture;
 use the diagnostic procedures for release logging checks. Batch isolates workers,
 continues other slots, and exits 2 if any worker has a configuration/serial error
 (otherwise 1 for health FAIL, 0 without FAIL). A failed batch aggregate is an

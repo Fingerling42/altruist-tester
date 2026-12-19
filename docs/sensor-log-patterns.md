@@ -166,6 +166,10 @@ Parser guidance:
 
 - Store `version`, `channel`, `commit`, `model`, `target`, `language`, and
   `profile` in run summary/report.
+- Debug sends the same BUILD after periodic HEALTH on USB when logging is
+  not muted for Improv. Count identical repeats as build events, never as
+  boots. Keep the first receipt time for the startup window. A late capture
+  can have a known build and `startup.status=boot_missing` together.
 - Treat `channel` as firmware provenance (`stable` or `testing`), not as a
   verbosity switch.
 - Treat `profile` as the build profile (`release` or `debug`). USB sensor

@@ -159,8 +159,10 @@ uv run altruist-tester batch --config pair.toml --wait-port
    Check for one BOOT with `power_on_reset` (code 1), matching HEALTH and a
    stable or testing debug BUILD. The startup window also bounds the BOOT
    delay and the apparent prior uptime at capture start. Inspect `startup`
-   for reset cause, first uptime and host receipt times. If BUILD is missing,
-   request a status snapshot from that device's web UI during capture.
+   for reset cause, first uptime and host receipt times. With a late USB
+   connection, look for BUILD after the next periodic HEALTH (normally
+   within a minute). If still missing, request a status snapshot from that
+   device's web UI during capture.
    For `BUILD_OR_ID_MISSING`, confirm the MAC and check the reported commit
    (7–40 hexadecimal digits) against the intended firmware. A repeated
    identical BUILD is fine. If BOOT was missed or the unit was
