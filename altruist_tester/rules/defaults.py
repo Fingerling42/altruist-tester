@@ -136,7 +136,7 @@ def _coerce_finite_number(value: Any) -> float | None:
     return number
 
 
-def _normalise_metric_value(metric: str, value: float, unit: str | None) -> float:
+def normalise_metric_value(metric: str, value: float, unit: str | None) -> float:
     # Current firmware may emit pressure in Pa or label Pa-like values as hPa.
     if metric == "pressure" and unit in {"Pa", "hPa"} and value > 2000.0:
         return value / 100.0
@@ -217,7 +217,7 @@ def check_sensor_value_range(
             message=f"{metric} has no configured range",
         )
 
-    checked_value = _normalise_metric_value(metric, numeric_value, unit)
+    checked_value = normalise_metric_value(metric, numeric_value, unit)
     if not rule.contains(checked_value):
         return SensorRangeCheck(
             status="fail",

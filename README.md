@@ -215,6 +215,12 @@ nearest pair of host receipt times per signal, with UTC timestamps and a
 delta. It leaves all verdicts and files unchanged. See the
 [event comparison procedure](docs/raspberry-pi-24h-runbook.md#checking-network-results).
 
+To compare environmental readings add `--peer SLOT` for each comparable
+unit and `--warmup DURATION` for the time to exclude from each capture.
+Select the same enclosure, hardware revision, settings and conditions.
+The [peer procedure](docs/raspberry-pi-24h-runbook.md#comparing-units)
+shows per-unit medians and differences without any rejection threshold.
+
 Read the technical verdict and the operator decision together. The original
 findings and exit codes remain in effect. A transport problem can produce
 technical FAIL with a request to repeat that slot. A WARN can still block it.

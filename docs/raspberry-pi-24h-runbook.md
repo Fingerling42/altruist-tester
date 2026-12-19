@@ -230,6 +230,32 @@ for review. To verify actual delivery, locate a new reading for this device
 in the intended service during this run. Keep that evidence separate from
 the transport report. The configured upload rules still apply per outcome.
 
+## Comparing units
+
+Select one group of assembled units of the same model, board revision,
+enclosure, profile and orientation. Place them together away from local
+heat sources. Verify this manually. Choose the warmup time for the test
+conditions. The following slot names and 30 minutes are examples.
+
+```bash
+uv run altruist-tester batch-review runs/batch_ID \
+  --peer slot-01 --peer slot-02 --peer slot-03 --warmup 30m
+```
+
+The comparison requires distinct USB identities, consistent debug BUILD
+commits and a common capture interval after warmup. It uses successful
+UART v2 measurements by estimated measurement time. The end of the window
+is the earliest capture end, capped at the requested duration per unit.
+Temperature and humidity from different sensors are kept separate.
+Pressure follows the same normalization to hPa as the range check.
+
+Each device contributes one median per series. The reference is the median
+of these medians. Delta is the unit median minus this reference. Check
+sample counts, missing units, original verdicts and UART issues. One unit
+alone cannot supply a reference. A small or incomplete group is a weak
+reference. For a surprising difference, swap positions and repeat the run.
+This procedure applies no limits or enclosure corrections.
+
 ## Start a 24-hour Run
 
 Create a dedicated artifact directory:

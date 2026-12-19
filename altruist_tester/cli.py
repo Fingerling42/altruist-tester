@@ -33,7 +33,7 @@ from altruist_tester.artifacts import (
     utc_now,
 )
 from altruist_tester.batch_generation import generate_batch_toml
-from altruist_tester.batch_review import timing_lines, worker_dirs
+from altruist_tester.batch_review import peer_lines, read_batch, timing_lines
 from altruist_tester.batch_terminal import (
     BatchSlotStatus,
     BatchTerminal,
@@ -1705,11 +1705,28 @@ def batch_review(
     batch_dir: Annotated[
         Path, typer.Argument(exists=True, file_okay=False, readable=True)
     ],
+    peer: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--peer",
+            help="Repeat for slots with like enclosures, revisions and conditions.",
+        ),
+    ] = None,
+    warmup: Annotated[
+        str | None,
+        typer.Option("--warmup", help="Time to exclude from each peer capture."),
+    ] = None,
 ) -> None:
-    """Compare UTC event times across slots of a finished batch, read-only."""
+    """Compare event times and optional peer measurements in a finished batch."""
     try:
-        workers = worker_dirs(batch_dir)
+        if bool(peer) != (warmup is not None):
+            raise ValueError("Provide --peer slots and --warmup together")
+        workers, slots = read_batch(batch_dir)
         lines = list(timing_lines(workers))
+        if peer:
+            lines.extend(
+                peer_lines(workers, slots, peer, parse_duration_seconds(warmup))
+            )
     except (
         OSError,
         ValueError,
@@ -1717,6 +1734,7 @@ def batch_review(
         KeyError,
         RecursionError,
         OverflowError,
+        AttributeError,
     ) as exc:
         raise typer.BadParameter(
             terminal_text(str(exc)), param_hint="BATCH_DIR"

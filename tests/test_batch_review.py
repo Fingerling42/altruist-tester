@@ -104,3 +104,115 @@ def test_review_does_not_claim_negative_evidence_on_read_failure(tmp_path, issue
     result = review(tmp_path)
     assert result.exit_code == 2, result.output
     assert "No comparable" not in result.output
+
+
+def make_peers(root):
+    batch(root, {"one": [], "two": [], "three": []})
+    path = root / "batch_summary.json"
+    data = json.loads(path.read_text())
+    for i, entry in enumerate(data["devices"]):
+        mac = f"01020304050{i}"
+        entry.update(device_id=mac, model="urban", expected_mac=mac)
+        folder = root / "devices" / entry["slot"] / "run"
+        summary = dict(
+            device_identity=dict(usb_device_id=mac, device_id=mac),
+            device_model="urban",
+            firmware_build={
+                "last_build_event": dict(
+                    model="urban", profile="debug", commit="1234567"
+                )
+            },
+            sensor_observations=dict(
+                issues={},
+                missed_snapshots=0,
+                sensors=[dict(boot_id="boot", model="urban", device_id=mac)],
+            ),
+            serial_capture_started_at=f"2026-12-19T00:0{i}:00Z",
+            duration_sec=5400,
+            finished_at="2026-12-19T01:30:01Z",
+            verdict="WARN",
+        )
+        (folder / "summary.json").write_text(json.dumps(summary))
+        with (folder / "samples.jsonl").open("w") as out:
+            for seq, value in enumerate(
+                [[99999, 100100, 100300, 100500], [99999, 101000], [99999]][i], 1
+            ):
+                row = dict(
+                    sensor="BME280",
+                    metric="pressure",
+                    source="serial_observation_v2",
+                    unit="hPa" if i == 0 else "Pa",
+                    value=value,
+                    observation=dict(
+                        state="ok",
+                        seq=seq,
+                        device_id=mac,
+                        boot_id="boot",
+                        measured_ts=f"2026-12-19T00:3{seq}:00Z",
+                    ),
+                )
+                out.write(json.dumps(row) + "\n")
+    path.write_text(json.dumps(data))
+
+
+def peers(root, *names, warmup="30m"):
+    args = ["batch-review", str(root), "--warmup", warmup]
+    for name in names:
+        args += ["--peer", name]
+    return CliRunner().invoke(app, args)
+
+
+def test_peer_median_uses_common_window_each_slot_once_and_hpa(tmp_path):
+    make_peers(tmp_path)
+    result = peers(tmp_path, "one", "two", "three")
+    assert result.exit_code == 0, result.output
+    assert "BME280.pressure [hPa] median=1006.5, devices=2/3" in result.output
+    assert "one n=3 median=1003 delta=-3.5" in result.output
+    assert "two n=1 median=1010 delta=+3.5" in result.output
+    assert "three missing" in result.output
+    assert "BME280.temperature: no comparable data" in result.output
+    assert "median=" not in review(tmp_path).output
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "model",
+        "clock",
+        "identity",
+        "boot",
+        "sample",
+        "commit",
+        "duplicate",
+        "single",
+        "unknown",
+        "window",
+    ],
+)
+def test_peer_comparison_rejects_mismatched_evidence(tmp_path, case):
+    make_peers(tmp_path)
+    folder = tmp_path / "devices" / "one" / "run"
+    path = folder / "summary.json"
+    data = json.loads(path.read_text())
+    if case == "model":
+        data["device_model"] = "insight"
+    if case == "clock":
+        data["serial_capture_started_at"] = "invalid"
+    if case == "identity":
+        data["device_identity"]["usb_device_id"] = "010203040501"
+    if case == "boot":
+        data["sensor_observations"]["issues"] = {"reboot": 1}
+    if case == "sample":
+        samples = folder / "samples.jsonl"
+        samples.write_bytes(samples.read_bytes() * 2)
+    if case == "commit":
+        data["firmware_build"]["last_build_event"]["commit"] = "1234568"
+    path.write_text(json.dumps(data))
+    names = {
+        "duplicate": ["one", "one"],
+        "unknown": ["one", "absent"],
+        "single": ["one"],
+    }.get(case, ["one", "two"])
+    result = peers(tmp_path, *names, warmup="90m" if case == "window" else "30m")
+    assert result.exit_code == 2, result.output
+    assert "median=" not in result.output
