@@ -760,20 +760,25 @@ Use `measurement_coverage.recovery` to match each affected channel to its
 failure journal in the same boot. Times are milliseconds since device start.
 Check the reason, missing records and the recovery time after the last failure.
 For slow sensors, `timely_streak` counts consecutive observed successes.
-All channel metrics must advance together. Repeated values with unchanged
+All physical channel metrics must advance together. A gas recovery does
+not require a VOC calculation. Repeated values with unchanged
 identities add nothing. A jump over unseen successes, an error, a delay or
 snapshot age of at least T + 60 seconds breaks the streak. Check the final
 age separately in the cadence report. Even three timely readings cannot
 clear a finding. For audio use the complete active windows below.
 
-For full Insight, inspect `measurement_coverage.gas_readings` and the six
-gas/VOC series. A new resistance alone cannot confirm a calculation.
-Check driver errors, both status bits and resistance before considering
-warmup. `VOC_INITIAL_WAIT` holds a unit with a delayed first calculation.
-Let it stabilize and repeat the complete window. A late first estimate
-still fails technical cadence. Investigate later gaps independently.
-For `GAS_EVIDENCE_INCOMPLETE`, verify the debug build and profile before
-repeating. Require at least three new calculations with physical evidence.
+For full Insight production, check `measurement_coverage.gas_readings.valid`
+for at least three fresh physical readings and `updated` for the separate
+VOC calculation count. Check the driver, positive resistance, GAS_VALID
+and HEAT_STAB. For `GAS_EVIDENCE_INCOMPLETE`, verify the debug build and
+profile before repeating. With valid physical readings, `initial_wait`
+alone requires no repeat in production. Investigate later gaps independently.
+
+For the separate VOC sample, run one Insight using the full profile and
+`--mode soak --duration 48h`. Review initial waiting, fresh estimates and
+later gaps. Quick and soak still require three fresh calculations and can
+report `VOC_INITIAL_WAIT` for a late first calculation. The separate sample
+can run in parallel with production.
 
 For an Insight activity profile, inspect the BME680 gas line and
 `sensor_observations.gas_probe`. Check the heater and gas validity flags

@@ -324,7 +324,14 @@ def assess_capture(
             _upload_action(details, findings[0] if findings else {})
             or "Review remaining findings",
         )
-    if model == "insight" and gas.get("updated", 0) < 3:
+    if model == "insight" and gas.get("valid", 0) < 3:
+        return decision(
+            mode,
+            "HOLD",
+            "GAS_EVIDENCE_INCOMPLETE",
+            "Verify the driver, heater flags and three fresh gas readings",
+        )
+    if model == "insight" and mode != "production" and gas.get("updated", 0) < 3:
         return decision(
             mode,
             "HOLD",

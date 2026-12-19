@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-CadenceStatus = Literal["ok", "warn", "fail"]
+CadenceStatus = Literal["ok", "warn", "fail", "initial_wait"]
 
 
 @dataclass(frozen=True, slots=True)

@@ -36,7 +36,9 @@ repeats and incomplete captures. Append rows as needed.
 - [ ] Urban microphone, if tested with sound — record position, reference,
   background, response and return to background. Account for SDS pauses.
   Activity or a numeric level alone cannot verify the opening.
-- [ ] Insight — document valid gas readings, new VOC calculations and any wait.
+- [ ] Insight — record at least three fresh valid gas readings. Note new VOC
+  calculations and initial waiting separately. Initial waiting alone is
+  acceptable in production.
   Check several actual screen updates against current readings after a timeout.
 - [ ] Fitted card — compare a new CSV row per required sensor to this run.
   Record readback and persistence after a safe power cycle separately.

@@ -216,10 +216,37 @@ def test_insight_pass_requires_confirmed_gas_cycles(cycles):
     details["sensor_observations"]["sensors"][0]["model"] = "insight"
     details["firmware_build"]["last_build_event"]["model"] = "insight"
     if cycles is not None:
-        details["measurement_coverage"] = {"gas_readings": {"updated": cycles}}
+        details["measurement_coverage"] = {
+            "gas_readings": {"valid": cycles, "updated": cycles}
+        }
     result = assess_capture("production", "insight", MAC, details)
     assert result["decision"] == ("PASS" if cycles == 3 else "HOLD")
     assert not result["shipment_authorized"]
+
+
+@pytest.mark.parametrize(
+    "mode,decision", [("production", "PASS"), ("soak", "HOLD"), ("quick", "HOLD")]
+)
+def test_only_production_can_pass_on_valid_gas_before_first_voc(mode, decision):
+    details = capture()
+    details["sensor_observations"]["sensors"][0]["model"] = "insight"
+    details["firmware_build"]["last_build_event"]["model"] = "insight"
+    gas = dict(
+        valid=18, updated=0, warming=17, cooling=1, initial_wait=18, unavailable=0
+    )
+    details["measurement_coverage"] = {"gas_readings": gas}
+    action = assess_capture(mode, "insight", MAC, details)
+    assert action["decision"] == decision
+    assert not action["shipment_authorized"]
+    details["startup"]["status"] = "reset"
+    if mode == "production":
+        assert (
+            assess_capture(mode, "insight", MAC, details)["reason"]
+            == "POWER_ON_UNCONFIRMED"
+        )
+    details["startup"]["status"] = "power_on"
+    gas["valid"] = 0
+    assert assess_capture(mode, "insight", MAC, details)["decision"] == "HOLD"
 
 
 @pytest.mark.parametrize(
@@ -640,7 +667,7 @@ def test_route_action_with_datalog_rpc_and_independent_findings(
         details = capture(*findings, *extra)
         details["firmware_build"]["last_build_event"]["model"] = model
         details["sensor_observations"]["sensors"][0]["model"] = model
-        details["measurement_coverage"] = {"gas_readings": {"updated": 3}}
+        details["measurement_coverage"] = {"gas_readings": {"valid": 3, "updated": 3}}
         details["upload_health"] = report.as_dict()
         choice = assess_capture("production", model, MAC, details)
         assert choice["decision"] == action

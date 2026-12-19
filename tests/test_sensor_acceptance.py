@@ -6,6 +6,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from altruist_tester.rules.engine import RuleEngineConfig, evaluate_rules
+from altruist_tester.samples import SensorSampleRecord, SensorSampleSeries
 from altruist_tester.sensor_acceptance import (
     check_observation_cadence,
     measurement_coverage,
@@ -15,6 +17,7 @@ from altruist_tester.sensor_observations import (
     SensorObservationTracker,
     observation_findings,
 )
+from altruist_tester.serial_logger import BuildEventsSummary, SerialLogStats
 from tests.helpers import uart_settings, uart_snapshot
 
 START = datetime(2026, 11, 18, 23, 59, tzinfo=UTC)
@@ -67,11 +70,110 @@ def test_gas_warmup_and_cached_cooling_never_count_as_calculations():
     fresh["_observations"]["snapshot_seq"] = 5
     assert len(feed(tracker, fresh, 900)) == 9
     assert measurement_coverage(tracker.as_dict(), 900)["gas_readings"] == dict(
-        updated=2, warming=1, cooling=1, unavailable=0, initial_wait=1
+        valid=4, updated=2, warming=1, cooling=1, unavailable=0, initial_wait=1
     )
     assert {f.metric: f.samples_count for f in cadence(tracker, 900).findings} == {
         name: 2 if name in VOC_ESTIMATES else 4 for name in METRICS["BME680"]
     }
+
+
+@pytest.mark.parametrize("calculations", [0, 1, 2, 3])
+def test_production_accepts_fresh_gas_during_initial_voc_wait(calculations):
+    tracker = SensorObservationTracker(capture_started_at=START)
+    series = SensorSampleSeries()
+    for i in range(1, 19):
+        updated = max(0, i - (18 - calculations))
+        phase = "updated" if updated else "warming" if i % 2 else "cooling"
+        data = gas_cycle(i, phase, updated)
+        data["_observations"]["model"] = "insight"
+        for name, base in (
+            ("temperature", 21),
+            ("pressure", 1000),
+            ("humidity", 45),
+            ("gas_resistance", 40000),
+            ("gas_baseline", 41000),
+        ):
+            data["BME680"][name]["value"] = base + i % 2
+        data["_observations"]["gas_reading"]["resistance"] = str(40000 + i % 2)
+        for sample in feed(tracker, data, i * 300):
+            series.append(
+                SensorSampleRecord(
+                    ts=(START + timedelta(seconds=i * 300)).isoformat(),
+                    **sample.as_payload(),
+                )
+            )
+    report = tracker.as_dict()
+    stats = SerialLogStats(
+        lines_read=100,
+        bytes_read=50000,
+        first_line_elapsed_seconds=1,
+        last_line_elapsed_seconds=5400,
+        max_interline_gap_seconds=60,
+        sensor_observations=report,
+        sensor_series=series,
+        dev_metrics_records=(
+            {"boot": 1, "uptime_sec": 10, "reset_reason": "power_on_reset"},
+        ),
+        build_events=BuildEventsSummary(
+            count=1, last_build={"model": "insight", "profile": "debug"}
+        ),
+    )
+    result = evaluate_rules(
+        stats,
+        RuleEngineConfig(
+            device_model="insight",
+            mode="production",
+            duration_seconds=5400,
+            expected_metrics=("temperature",),
+            reference_time=START + timedelta(seconds=5400),
+        ),
+    )
+    assert result.verdict == "PASS_CANDIDATE", result.findings
+    coverage = measurement_coverage(report, 5400)["gas_readings"]
+    assert coverage["valid"] == 18 and coverage["updated"] == calculations
+    voc = [
+        f for f in result.reports.sensor_cadence.findings if f.metric in VOC_ESTIMATES
+    ]
+    assert len(voc) == 3 and all(f.samples_count == calculations for f in voc)
+    assert cadence(tracker, 5400).status == "fail"
+
+
+def test_production_preserves_later_voc_gap_and_physical_tail():
+    tracker = SensorObservationTracker(capture_started_at=START)
+    for i in range(1, 7):
+        data = gas_cycle(
+            i, "warming" if i < 3 else "updated" if i == 3 else "cooling", int(i >= 3)
+        )
+        if i > 3:
+            for name in VOC_ESTIMATES:
+                data["BME680"][name]["observation"]["measured_ms"] = 601000
+        feed(tracker, data, (i - 1) * 300)
+    result = check_observation_cadence(
+        tracker.as_dict(), START + timedelta(seconds=1500), allow_initial_voc_wait=True
+    )
+    assert {f.metric for f in result.findings if f.status == "fail"} == VOC_ESTIMATES
+    late = check_observation_cadence(
+        tracker.as_dict(), START + timedelta(seconds=2400), allow_initial_voc_wait=True
+    )
+    assert all(f.status == "fail" for f in late.findings)
+
+
+def test_production_requires_three_distinct_fresh_physical_cycles():
+    tracker = SensorObservationTracker(capture_started_at=START)
+    first = gas_cycle(1, "warming", 0)
+    first["_observations"]["time_ms"] += 5000
+    feed(tracker, first)
+    for i in [2, 3]:
+        fresh = gas_cycle(i, "warming", 0)
+        feed(tracker, fresh, (i - 1) * 300)
+    fresh["_observations"].update(time_ms=602000, snapshot_seq=4)
+    assert not feed(tracker, fresh, 601)
+    report = tracker.as_dict()
+    assert measurement_coverage(report, 601)["gas_readings"]["valid"] == 2
+    result = check_observation_cadence(
+        report, START + timedelta(seconds=601), allow_initial_voc_wait=True
+    )
+    assert result.status != "ok"
 
 
 @pytest.mark.parametrize(
@@ -375,6 +477,38 @@ def test_recovery_requires_consecutive_fresh_timely_channel_readings(gap, step, 
     assert evidence["timely_streak"] == 0 and evidence["recovered_ms"] is None
     assert ("SENSOR_READ_UNRECOVERED", "fail") in codes(tracker)
     assert ("SENSOR_ERROR_BUDGET", "fail") in codes(tracker)
+
+
+def test_gas_recovery_counts_physical_cycles_while_voc_is_warming():
+    tracker = SensorObservationTracker(capture_started_at=START)
+    first = gas_cycle(1, "warming", 0)
+    feed(tracker, first)
+    failed = fail_cycle(first, at=301000, recover=False)
+    failed["_observations"]["gas_reading"].update(
+        status=0, resistance="0", error=-1, voc="unavailable"
+    )
+    feed(tracker, failed, 300)
+    assert ("SENSOR_READ_UNRECOVERED", "fail") in codes(tracker, 300)
+    for i in [3, 4]:
+        fresh = gas_cycle(i, "warming", 0)
+        meta = fresh["_observations"]
+        meta["failures"] = failed["_observations"]["failures"]
+        for channel in meta["channels"].values():
+            channel.update(
+                ok_total=i - 1,
+                failed_total=1,
+                last_failed_ms=301000,
+                last_recovered_ms=601000,
+            )
+        for name, row in fresh["BME680"].items():
+            if name not in VOC_ESTIMATES:
+                row["observation"]["seq"] -= 1
+        feed(tracker, fresh, (i - 1) * 300)
+    coverage = measurement_coverage(tracker.as_dict(), 900)
+    assert coverage["gas_readings"]["valid"] == 3
+    assert coverage["gas_readings"]["unavailable"] == 1
+    assert coverage["recovery"]["BME680.gas"]["timely_streak"] == 2
+    assert ("SENSOR_READ_RECOVERED", "warn") in codes(tracker, 900)
 
 
 def test_gas_and_environment_budgets_independent_and_joint_failure_not_multiplied():

@@ -93,6 +93,12 @@ def _acceptance_coverage(details: dict[str, Any]) -> Iterator[str]:
     ):
         yield f"- {name}: {details[name]['status']}"
     for item in details["sensor_cadence"]["findings"]:
+        if item["status"] == "initial_wait":
+            yield (
+                f"- {item['sensor']}/{item['metric']}: {item['samples_count']} fresh, "
+                "initial VOC wait allowed for production"
+            )
+            continue
         yield (
             f"- {item['sensor']}/{item['metric']}: {item['samples_count']} fresh, "
             f"cadence {item['status']} (minimum 3 for positive cadence)"
@@ -165,7 +171,8 @@ def _measurement_lines(coverage: dict | None) -> Iterator[str]:
         return
     if gas := coverage.get("gas_readings"):
         yield (
-            f"BME680 gas cycles: VOC calculated={gas['updated']}, "
+            f"BME680 gas cycles: valid={gas['valid']}, "
+            f"VOC calculated={gas['updated']}, "
             f"warming={gas['warming']}, cooling={gas['cooling']}, "
             f"unavailable={gas['unavailable']} "
             f"(initial wait within warming/cooling={gas['initial_wait']})"

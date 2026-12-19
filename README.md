@@ -129,8 +129,8 @@ uv run altruist-tester run --mode quick --port /dev/ttyACM0 \
 
 Replace the example MAC and port. Use the actual model, a matching USB MAC
 and an explicit profile with all standard sensor presets and UART v2 settings.
-Insight requires gas enabled. Modes keep the configured intervals, error budgets
-and evidence requirements. A short capture may have too few fresh readings to
+Insight requires gas enabled. Modes keep the configured physical measurement
+intervals and error budgets. A short capture may have too few fresh readings to
 establish cadence. The activity profiles can demonstrate gas or microphone
 activity but cannot pass full measurement acceptance. Using a full profile on
 firmware that reports only probes causes a technical FAIL. The operator sees
@@ -143,13 +143,19 @@ verify dBA values, signal timing and failed blocks. A controlled sound test
 and microphone calibration are separate checks.
 
 Use `configs/insight.example.toml` for full BME680 measurements.
-Check `measurement_coverage.gas_readings` for fresh valid conversions and
-the number of new VOC calculations. A full Insight mode PASS needs at least
-three calculations with gas evidence. Warmup and cooling do not advance the
-estimate. When only the first estimate is late and the firmware explicitly
-reports waiting, the operator sees HOLD (`VOC_INITIAL_WAIT`). The technical
-cadence failure and exit code remain. A subsequent failing gap or independent
-sensor failure still requires investigation as FAIL.
+For Insight production, require at least three fresh, valid gas readings
+with positive resistance, both validity and heater flags, and no driver
+error. Check `measurement_coverage.gas_readings.valid` alongside `updated`,
+the number of new VOC estimates. Initial warmup or cooling can span the
+entire production window. The report marks affected estimates as
+`initial_wait`. A late first estimate alone cannot block production.
+Physical timing, range checks, subsequent gaps and sensor errors still apply.
+
+Quick and soak retain the requirement for three new VOC calculations.
+For a separate VOC check after a relevant firmware change or a new sensor
+lot, run one Insight with `--mode soak --duration 48h`. Production can
+continue in parallel. Inspect the first calculation and continuity of
+subsequent estimates. The test does not certify chemical accuracy.
 
 On Insight, a display BUSY timeout requires visual review. A failed
 full-refresh retry remains visible even if a later retry releases BUSY.

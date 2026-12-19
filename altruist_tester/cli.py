@@ -1614,6 +1614,7 @@ def _append_check_message(message: str, check_message: str) -> str:
 def _rule_engine_config(
     tester_config: TesterConfig,
     *,
+    mode: str | None,
     expected_sensors: tuple[str, ...],
     expected_metrics: tuple[str, ...],
     device_model: str | None,
@@ -1621,6 +1622,7 @@ def _rule_engine_config(
     duration_seconds: int,
 ) -> RuleEngineConfig:
     return RuleEngineConfig(
+        mode=mode,
         expected_metrics=expected_metrics,
         expected_sensors=expected_sensors,
         device_model=device_model,
@@ -2443,6 +2445,7 @@ def run(
         stats,
         _rule_engine_config(
             tester_config,
+            mode=mode,
             expected_sensors=expected_sensors,
             expected_metrics=expected_metrics,
             device_model=device_model,

@@ -7,7 +7,7 @@ from datetime import datetime
 
 from altruist_tester.rules.cadence import SensorCadenceFinding, SensorCadenceReport
 from altruist_tester.rules.presence import canonical_metric_name
-from altruist_tester.sensor_contract import METRICS, metric_channel
+from altruist_tester.sensor_contract import METRICS, VOC_ESTIMATES, metric_channel
 
 DAY_MS = 86400000
 
@@ -87,7 +87,12 @@ class SensorAcceptanceLedger:
                 counts = state.setdefault(
                     "gas_readings",
                     dict(
-                        updated=0, warming=0, cooling=0, unavailable=0, initial_wait=0
+                        valid=0,
+                        updated=0,
+                        warming=0,
+                        cooling=0,
+                        unavailable=0,
+                        initial_wait=0,
                     ),
                 )
                 result = (
@@ -96,6 +101,8 @@ class SensorAcceptanceLedger:
                     else "unavailable"
                 )
                 counts[result] += 1
+                if gas["state"] == "ok":
+                    counts["valid"] += 1
                 if result in {"warming", "cooling"} and any(
                     m["metric"] == "voc_ppb" and not m["seq"]
                     for m in snapshot["metrics"]
@@ -308,6 +315,7 @@ class SensorAcceptanceLedger:
                 and old.get(m["metric"]) == m["seq"] - 1
                 for m in snapshot["metrics"]
                 if metric_channel(sensor, m["metric"]) == name
+                and not ("gas_reading" in snapshot and m["metric"] in VOC_ESTIMATES)
             )
         )
         evidence["timely_streak"] = evidence["timely_streak"] + 1 if timely else 0
@@ -477,7 +485,10 @@ def measurement_coverage(report: dict, duration_seconds: int) -> dict:
 
 
 def check_observation_cadence(
-    report: dict, reference_time: datetime | None
+    report: dict,
+    reference_time: datetime | None,
+    *,
+    allow_initial_voc_wait: bool = False,
 ) -> SensorCadenceReport:
     findings = []
     latest = {(m["sensor"], m["metric"]): m for m in report.get("latest", [])}
@@ -498,6 +509,14 @@ def check_observation_cadence(
         interval = settings["measurement_interval_ms"] / 1000
         warn, fail = interval + 60, 2 * interval + 300
         tail = elapsed(reference_time, state["received_ts"])
+        gas = state.get("gas_readings", {})
+        initial_wait = (
+            allow_initial_voc_wait
+            and sensor == "BME680"
+            and gas.get("valid", 0) >= 3
+            and gas["initial_wait"] > 0
+            and not gas["unavailable"]
+        )
         for name, metric in state["metrics"].items():
             item = latest[sensor, name]
             age = item["age_seconds"]
@@ -506,24 +525,25 @@ def check_observation_cadence(
             first_wait = metric["first_wait_seconds"]
             if first_wait is None:
                 first_wait = state["elapsed_seconds"] + tail
-            status = (
-                "fail"
-                if gap >= fail or first_wait >= interval + 300
-                else "warn"
-                if (
-                    gap >= warn
-                    or first_wait >= warn
-                    or metric["successes"] < 3
-                    or metric["unobserved_intervals"]
-                )
-                else "ok"
-            )
+            # Only the time before the first estimate is exempt. Once measured,
+            # an overdue, cached or skipped estimate still needs investigation.
+            defer_first = initial_wait and name in VOC_ESTIMATES
+            if gap >= fail or (not defer_first and first_wait >= interval + 300):
+                status = "fail"
+            elif gap >= warn or metric["unobserved_intervals"]:
+                status = "warn"
+            elif first_wait >= warn or metric["successes"] < 3:
+                status = "initial_wait" if defer_first else "warn"
+            else:
+                status = "ok"
             message = (
                 f"{sensor}/{name}: {metric['successes']} capture measurements; "
                 f"first wait {first_wait:g}s (WARN {warn:g}, FAIL {interval + 300:g}); "
                 f"max gap/age {gap:g}s (WARN {warn:g}, FAIL {fail:g})"
             )
-            if metric["successes"] < 3:
+            if status == "initial_wait":
+                message += "; initial VOC wait allowed with verified gas readings"
+            elif metric["successes"] < 3:
                 message += (
                     "; coverage incomplete: at least three measurements "
                     "required for cadence"

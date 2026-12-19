@@ -29,8 +29,9 @@ name = "co2_ppm"
 minimum = 350.0
 maximum = 10000.0
 
-# Full measurements require gas_reading evidence for a mode PASS.
-# BME680 VOC scale/indicator/counter constants are allowed; cadence still applies.
+# Production requires three fresh valid gas readings. Initial VOC waiting is allowed.
+# Quick and soak also require at least three new VOC calculations.
+# BME680 VOC indicator/counter constants are allowed. Check later gaps.
 # Default integer ranges: voc_ppb 0..10000, index 0..100, level 0..3
 # (unavailable -1 warns), daily count 0..65535. voc_ppb is relative MOS/ABC,
 # not laboratory TVOC. UART v2 requires these metrics when gas is enabled.

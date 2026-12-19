@@ -585,9 +585,19 @@ together on `updated`. With `warming` or `cooling`, they stay null with
 sequence zero until first calculated. A later pause retains their previous
 values and times in state `waiting`. Neither case creates a new VOC sample.
 Count each observed cycle once within the capture, including failed gas
-cycles as `unavailable`. The `initial_wait` count is the subset of warming
-and cooling cycles before the first estimate. Missing evidence cannot
-establish a mode PASS. The ordinary timing and failure rules still apply.
+cycles as `unavailable`. In `measurement_coverage.gas_readings`, `valid`
+counts fresh successful physical conversions. `updated`, `warming` and
+`cooling` partition those successes. `initial_wait` counts only warming
+and cooling cycles before the first estimate. Cached snapshots contribute
+no additional readings.
+
+In Insight production with at least three valid readings and no unavailable
+cycles, explicit initial waiting can yield cadence status `initial_wait` for
+the three estimates. Their late start or short series alone does not trigger a
+cadence or flatline warning. Missing intermediate data, later stale estimates,
+invalid values and physical failures retain their checks. A gas recovery
+streak counts timely resistance, baseline and spike counter updates
+independently of the estimate.
 
 ### Acquisition probes and limited activity profiles
 
