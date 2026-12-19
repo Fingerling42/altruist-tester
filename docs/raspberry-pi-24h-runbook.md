@@ -246,18 +246,15 @@ files interrupt comparison with exit 2.
 
 Compare `map_sends` across slots. Check CPS and legacy attempts, HTTP
 codes, interrupted sequences and fallback successes. Keep datalog separate.
-For a datalog HOLD, check whether any attempts were recorded and look for
-RPC code counts in the unit and batch reports. Check the configured account,
-subscription and node response. For example, if RPC 1010 accompanies
-`Invalid Transaction`, check the specific rejection before concluding the
-account is underfunded. An RPC rejection alone does not diagnose hardware.
+Datalog RPC codes, including 1010, are diagnostic. Do not hold a unit
+for an absent datalog record or a rejected blockchain write.
 For unclassified events verify the debug build and UART continuity. For
 401/403 check time, endpoint and authorization. For repeated 5xx responses
 across devices compare UTC timestamps in `events.jsonl` and check the service
 before isolating a unit. A successful fallback leaves the failed route open
 for review. To verify actual delivery, locate a new reading for this device
 in the intended service during this run. Keep that evidence separate from
-the transport report. The configured upload rules still apply per outcome.
+the transport report.
 
 ## Comparing units
 
@@ -321,22 +318,31 @@ uv run altruist-tester run \
 
 Map health GET probes select a server and do not count as upload attempts or
 failures. `health_checks` and `health_check_reasons` preserve them separately
-in summaries/reports; real POST/local failures retain their configured severity.
+in summaries and reports. A local error before the attempt is not a POST.
 See the [health-probe and upload classification](sensor-log-patterns.md#map-server-selection-and-upload-outcomes).
 
-If upload access was configured before the burn-in run, edit the profile or use
-a copied profile with:
+In each device profile select the route enabled on the device. For example,
+to require a CPS HTTP acceptance, use the following section.
 
 ```toml
 [uploads]
-connectivity = "required"
-datalog = "required"
+route = "cps"
+mode = "required"
 ```
 
-For legacy delivery, use `connectivity = "required"` only after the device
-address was added through Robonomics `setDevices`. Use `datalog = "required"`
-only when there is an active Robonomics subscription and the device address
-was added to it.
+For JSON/CSV use `route = "legacy"`. One unambiguous Legacy POST attempt
+is sufficient, even if the request fails. RWS membership and subscription
+are unnecessary for this check. For CPS require one matching attempt and
+success with HTTP 200–208. Verify endpoint availability and authorization.
+If the service is offline and the check is optional, set `mode = "optional"`
+before the run. Missing evidence remains visible without blocking acceptance.
+With `required`, inspect the HOLD reason and retry after correcting the setup.
+With `disabled` only diagnostics remain.
+
+Replace any aggregate uploads settings and threshold tables in acceptance
+profiles. Check the route and mode per slot in `batch --dry-run` with an
+acceptance mode. Read the Map check line in each report, including slots
+with no observed uploads. Review `devices[].map_check` in the batch summary.
 
 C6 Map sending prefers protobuf; an empty custom protobuf URL uses a
 built-in endpoint. Success skips legacy JSON and its `[PAYLOAD]` metadata;
@@ -350,12 +356,9 @@ intentionally lacks this debug UART contract and exits 2 when identified by
 BUILD. Debug with missing measurements fails acceptance (exit 1), regardless
 of upload success.
 
-The tester combines legacy/protobuf CONNECTIVITY results. Treat a successful
-required connectivity check as aggregate firmware HTTP evidence. It does not
-prove legacy delivery, CPS finalization, or map visibility; cloud `202` is
-Kafka ingress acceptance. CPS endpoint authorization and NodeId/anchor
-provisioning differ from legacy `setDevices`. Route-specific acceptance is
-not supported. C3 uses legacy uplink only.
+Legacy fallback cannot confirm CPS. A cloud `202` confirms HTTP acceptance.
+Map visibility and chain finalization require separate end-to-end checks.
+C3 uses legacy uplink only.
 
 For observed Insight BME680 JSON, constant `voc_ppb`, `voc_index`, `voc_level`,
 and `voc_spikes_today` are allowed; do not provoke pollution to make them change.
@@ -637,8 +640,8 @@ For a healthy configured device:
 - `sensor_presence.status` is `ok`;
 - `serial_silence.status` is `ok`;
 - `runtime_counters.status` is `ok`;
-- upload channels are either `disabled`, or have enough successful sends when
-  explicitly configured as `required`;
+- when the selected route is `required`, the Map check shows `confirmed`
+  for a Legacy attempt or a matched CPS HTTP success;
 - final `rules.verdict` is either `PASS_CANDIDATE` or `WARN`.
 
 `WARN` is acceptable for the first real long run when it points to tuning needs,

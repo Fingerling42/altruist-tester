@@ -4,6 +4,7 @@ import pytest
 from typer.testing import CliRunner
 
 from altruist_tester.cli import app
+from altruist_tester.parsers.upload_events import parse_upload_event
 from altruist_tester.ports import SerialPortInfo
 from altruist_tester.serial_logger import DevMetricsSummary, SerialLogStats
 from tests.cli_helpers import (
@@ -14,6 +15,58 @@ from tests.cli_helpers import (
     uart_cadence_report,
 )
 from tests.helpers import sample_record, sample_series, uart_snapshot
+
+
+@pytest.mark.parametrize(
+    "route,mode,code,status",
+    [
+        ("cps", "required", 0, "confirmed"),
+        ("legacy", "required", 1, "unconfirmed"),
+        ("legacy", "optional", 0, "unconfirmed"),
+    ],
+)
+def test_map_route_from_profile_to_run_report(
+    monkeypatch, tmp_path, route, mode, code, status
+):
+    port = tmp_path / "uart"
+    port.touch()
+    config = tmp_path / "unit.toml"
+    config.write_text(f'[uploads]\nroute="{route}"\nmode="{mode}"')
+    stats = release_log_stats()
+    for line in (
+        "[CONNECTIVITY] attempt channel=sensors-connectivity seq=1 route=cps",
+        "[CONNECTIVITY] success channel=sensors-connectivity seq=1 route=cps code=202",
+        "[DATALOG] failed reason=rpc_error code=1010",
+    ):
+        stats.upload_stats.append(parse_upload_event(line))
+    patch_cli_capture(monkeypatch, stats)
+    output = tmp_path / "runs"
+    result = CliRunner().invoke(
+        app,
+        [
+            "run",
+            "--port",
+            str(port),
+            "--duration",
+            "60s",
+            "--config",
+            str(config),
+            "--output-dir",
+            str(output),
+        ],
+    )
+    assert result.exit_code == code, result.output
+    run = next(output.iterdir())
+    summary = json.loads((run / "summary.json").read_text())
+    check = summary["upload_health"]["map_check"]
+    assert (check["route"], check["mode"], check["status"]) == (route, mode, status)
+    assert summary["map_sends"]["routes"]["cps"]["accepted"] == 1
+    assert bool(
+        [f for f in summary["findings"] if f["rule"] == "upload_health"]
+    ) == bool(code)
+    report = (run / "report.txt").read_text()
+    assert f"Map check: {route} {mode} {status}" in report
+    assert "RPC 1010 x1" in report
 
 
 def test_run_rejects_missing_serial_port(tmp_path):

@@ -133,36 +133,81 @@ class UploadChannelStats:
 
 @dataclass(slots=True)
 class MapSends:
-    """Keep route evidence separate from configured per-attempt upload rules."""
+    """Keep raw events separate from evidence validated per Map sequence."""
 
     routes: dict[str, dict] = field(default_factory=dict)
     unclassified_events: int = 0
     _outcomes: Counter = field(default_factory=Counter)
     _seq: int | None = None
     _attempt: str | None = None
+    _target: str | None = None
+    _seen: set[str] = field(default_factory=set)
     _fallback: bool = False
+    _cps_attempt: bool = False
     _result: str | None = None
+
+    def _count_sequence(self, counts: Counter) -> None:
+        if not self._seen:
+            return
+        counts[self._result or "incomplete"] += 1
+        if self._result == "incomplete":
+            for route in self._seen:
+                counts[route, "ambiguous"] += 1
+            return
+        if self._cps_attempt:
+            counts["cps", "attempts"] += 1
+        # A lone attempt proves Legacy transmission was started. A second,
+        # contradictory event can still invalidate it until this seq ends.
+        if self._attempt:
+            counts[self._attempt, "attempts"] += 1
+            if self._result in ("success", "fallback_success"):
+                counts[self._attempt, "accepted"] += 1
+            elif self._result is None:
+                counts[self._attempt, "pending"] += 1
 
     def append(self, event: UploadEvent) -> None:
         fields = event.raw_fields or {}
         route = fields.get("route")
         seq = event.sequence
-        if route not in {"legacy", "cps", "shared"} or seq is None:
-            self.unclassified_events += 1
-            return
-        if self._seq is not None and seq < self._seq:
+        if seq is None or (self._seq is not None and seq < self._seq):
             self.unclassified_events += 1
             return
         if seq != self._seq:
-            if self._seq is not None:
-                self._outcomes[self._result or "incomplete"] += 1
+            self._count_sequence(self._outcomes)
             self._seq = seq
-            self._attempt = self._result = None
+            self._attempt = self._result = self._target = None
+            self._seen.clear()
             self._fallback = False
+            self._cps_attempt = False
+        if route not in {"legacy", "cps", "shared"}:
+            self.unclassified_events += 1
+            self._result = "incomplete"
+            return
+        self._seen.add(route)
         row = self.routes.setdefault(
-            route, dict(attempt=0, success=0, failure=0, http={})
+            route,
+            dict(
+                attempt=0,
+                success=0,
+                failure=0,
+                http={},
+                targets=set(),
+                reasons=Counter(),
+                unpaired=0,
+            ),
         )
         row[event.status] += 1
+        if event.target:
+            host = re.split(r"[:/?#]", event.target, maxsplit=1)[0]
+            if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}", host):
+                row["targets"].add(host)
+        if event.status == "failure":
+            reason = fields.get("reason", "")
+            row["reasons"][
+                reason if re.fullmatch(r"[a-z0-9_]{1,64}", reason) else "unknown"
+            ] += 1
+        if event.status != "attempt" and (self._attempt != route or self._result):
+            row["unpaired"] += 1
         code = fields.get("code", "")
         http = (
             len(code) == 3
@@ -175,15 +220,22 @@ class MapSends:
         # A second outcome or mismatched attempt makes this sequence ambiguous.
         if (
             self._result
+            or event.ambiguous
+            or "stage" in fields
             or (self._fallback and route != "legacy")
             or ("final" in fields and event.status != "failure")
+            or (event.status != "failure" and "reason" in fields)
+            or (event.status == "attempt" and "code" in fields)
         ):
             self._result = "incomplete"
         elif event.status == "attempt":
             if self._attempt or route == "shared":
                 self._result = "incomplete"
             self._attempt = route
-        elif self._attempt not in (None, route):
+            self._target = event.target
+        elif self._attempt not in (None, route) or (
+            self._target and event.target and self._target != event.target
+        ):
             self._result = "incomplete"
         elif event.status == "success":
             if self._attempt != route or not http or not "200" <= code <= "208":
@@ -193,17 +245,31 @@ class MapSends:
         elif fields.get("final") == "1":
             self._result = "failure"
         elif fields.get("final") == "0" and route == "cps":
-            self._attempt = None
+            self._cps_attempt = self._attempt == "cps"
+            self._attempt = self._target = None
             self._fallback = True
         else:
             self._result = "incomplete"
 
     def as_dict(self) -> dict:
         counts = self._outcomes.copy()
-        if self._seq is not None:
-            counts[self._result or "incomplete"] += 1
+        self._count_sequence(counts)
+        routes = {}
+        for route, row in self.routes.items():
+            attempts = counts[route, "attempts"]
+            accepted = counts[route, "accepted"]
+            routes[route] = {
+                **row,
+                "targets": sorted(row["targets"]),
+                "reasons": dict(row["reasons"]),
+                "valid_attempts": attempts,
+                "accepted": accepted,
+                "success_rate": accepted / attempts if attempts else None,
+                "pending": counts[route, "pending"],
+                "ambiguous": counts[route, "ambiguous"],
+            }
         return {
-            "routes": self.routes,
+            "routes": routes,
             "successes": counts["success"] + counts["fallback_success"],
             "fallback_successes": counts["fallback_success"],
             "failures": counts["failure"],

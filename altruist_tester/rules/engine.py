@@ -37,6 +37,7 @@ from altruist_tester.rules.subsystems import (
     check_subsystem_health,
 )
 from altruist_tester.rules.uploads import (
+    MapCheck,
     UploadChannelConfig,
     UploadHealthReport,
     check_upload_health,
@@ -81,6 +82,7 @@ class RuleEngineConfig:
         default_factory=UploadChannelConfig
     )
     datalog_upload: UploadChannelConfig = field(default_factory=UploadChannelConfig)
+    map_check: MapCheck | None = None
     log_contract_startup_window_seconds: int = 10 * 60
     reference_time: datetime | None = None
     duration_seconds: int = 0
@@ -496,6 +498,7 @@ def evaluate_rules(
     )
     upload_health = check_upload_health(
         stats.upload_stats,
+        map_check=config.map_check,
         connectivity=config.connectivity_upload,
         datalog=config.datalog_upload,
     )

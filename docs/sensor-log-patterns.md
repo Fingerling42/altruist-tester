@@ -230,9 +230,8 @@ Map server health GET probes are server-selection diagnostics, not data uploads.
 and `health_check_reasons` in upload summaries/reports. They do not affect upload
 attempts, success rate, failure streaks, or delivery targets. A failed health GET
 followed by a successful POST is one successful upload (100%). Health probes
-alone cannot satisfy an enabled upload check. Real POST/local failures and
-unknown reasons retain the configured required/optional/disabled behavior;
-results sharing a sequence number are not merged across transport attempts.
+alone cannot satisfy an enabled upload check. Local failures before a POST
+attempt are recorded separately from matching HTTP results.
 
 `health_checks` counts parsed structured health events. Current firmware emits
 these events only for failed probes; successful GETs remain in verbose Map logs.
@@ -261,11 +260,25 @@ inferred from a host, PAYLOAD, PROTO or HTTP status code alone. A route's
 raw event counts can include orphan outcomes. Missing entire sequences
 cannot be reconstructed from this summary.
 
+For each route, `attempt`, `success`, `failure` and `http` describe the raw
+events. `valid_attempts` counts unambiguous attempts, including pending
+attempts. `accepted` counts matched HTTP successes. `success_rate` divides
+accepted by valid attempts and is null without attempts. `pending` counts
+attempts with no outcome. `unpaired` includes local failures without an
+attempt. `ambiguous` counts contradictory sequences on that route, including
+duplicate outcomes, conflicting fields or different reported targets.
+`targets` lists host names and `reasons` counts failure labels.
+
+For Legacy the firmware emits `attempt` before opening the HTTP connection.
+This confirms the start of an attempt even if connection setup fails.
+For CPS the check uses only `accepted`. In the example above Legacy has
+one valid attempt and CPS has zero accepted sends.
+
 For datalog failures with `reason=rpc_error`, the tester counts nonzero
 signed decimal RPC codes (up to ten digits) in `rpc_codes` when present.
 The firmware uses zero when it cannot extract a code. The compact batch
 entry under `datalog` excludes response messages. The counts are diagnostic
-and do not add upload attempts or change thresholds.
+and do not affect acceptance.
 
 ## Runtime keyword alerts
 

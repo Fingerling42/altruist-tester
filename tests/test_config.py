@@ -7,6 +7,7 @@ from altruist_tester.config import (
     ConfigError,
     load_batch_config,
     load_tester_config,
+    validate_acceptance_profile,
 )
 from altruist_tester.config import (
     TesterConfig as ProfileConfig,
@@ -18,6 +19,52 @@ def test_load_tester_config_returns_defaults_without_path():
 
     assert config == ProfileConfig.defaults()
     assert config.silence_warn_after_seconds == 2 * 60
+    assert config.map_check is None
+
+
+@pytest.mark.parametrize("model", ["urban", "insight"])
+@pytest.mark.parametrize("route", ["legacy", "cps"])
+def test_route_profile_is_independent_of_model(tmp_path, model, route):
+    profile = tmp_path / "device.toml"
+    text = Path(f"configs/{model}.example.toml").read_text()
+    profile.write_text(text.replace('route = "legacy"', f'route = "{route}"'))
+    config = load_tester_config(profile)
+    validate_acceptance_profile(model, config)
+    assert (config.map_check.route, config.map_check.mode) == (route, "optional")
+    assert config.datalog_upload.mode == config.connectivity_upload.mode == "disabled"
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        'route="cps"',
+        'mode="required"',
+        'route="both"\nmode="optional"',
+        'route="legacy"\nmode=true',
+        'route="cps"\nmode="disabled"\ndatalog="required"',
+        'rouet="legacy"',
+        'route="legacy"\nmode="required"\n[uploads.connectivity_thresholds]',
+    ],
+)
+def test_reject_ambiguous_route_profile(tmp_path, fields):
+    path = tmp_path / "bad.toml"
+    path.write_text("[uploads]\n" + fields)
+    with pytest.raises(ConfigError, match="uploads"):
+        load_tester_config(path)
+
+
+@pytest.mark.parametrize("channel", ["connectivity", "datalog"])
+def test_aggregate_thresholds_are_for_diagnostics_only(tmp_path, channel):
+    text = Path("configs/urban.example.toml").read_text()
+    path = tmp_path / "diagnostic.toml"
+    path.write_text(
+        text[: text.index("[uploads]")]
+        + f'[uploads]\n{channel}="required"\n'
+        + text[text.index("[observations]") :]
+    )
+    profile = load_tester_config(path)
+    with pytest.raises(ConfigError, match="diagnostic only"):
+        validate_acceptance_profile("urban", profile)
 
 
 @pytest.mark.parametrize(

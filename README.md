@@ -267,9 +267,8 @@ Configuration errors before artifact creation return 2 without a device result.
 In acceptance modes a missing explicit port, including a `--wait-port`
 timeout, records RETEST with `missing_serial_port` and exits 2. The expected
 MAC is retained. The name of an absent port cannot establish an observed ID.
-For an upload HOLD, the action names affected channels and their success
-counts. Datalog RPC error codes are counted separately from Map HTTP
-responses. The code alone cannot identify the cause of the rejection.
+For a Map HOLD, check the selected route and the evidence missing from
+the report. Datalog RPC error codes are diagnostic, including code 1010.
 Use the [stand procedure](docs/raspberry-pi-24h-runbook.md#acceptance-on-the-stand)
 and keep a separate [unit acceptance record](docs/unit-acceptance.md)
 with the label, attempts, manual checks and final release evidence.
@@ -434,7 +433,7 @@ Keyword alerts:
 
 Map health GET probes select a server and do not count as upload attempts or
 failures. `health_checks` and `health_check_reasons` preserve them separately
-in summaries/reports; real POST/local failures retain their configured severity.
+in summaries and reports. Local failures before a POST attempt cannot confirm it.
 See the [health-probe and upload classification](docs/sensor-log-patterns.md#map-server-selection-and-upload-outcomes).
 
 Upload delivery:
@@ -443,12 +442,9 @@ Upload delivery:
   and failure reasons;
 - parses stable `[DATALOG]` upload attempts, successes, failures, payload
   metadata, response lengths, and local formatting/encryption failure reasons;
-- checks upload delivery only when the config marks a channel as `optional` or
-  `required`;
-- keeps channels disabled unless the selected config enables them, because many
-  devices are tested before `setDevices` or Robonomics subscription access is
-  configured. The example Urban and Insight profiles set both channels to
-  `optional`, so upload problems are reported as warnings.
+- evaluates the selected Map route separately from aggregate diagnostic counts.
+  The Urban and Insight examples use optional Legacy. Set the route and mode
+  for each device profile before starting the batch.
 
 Payload observations:
 
@@ -475,14 +471,13 @@ without readable measurements exits 2 as an unsuitable USB acceptance
 configuration. `[PROTO]` is envelope-construction metadata and cannot substitute
 for readings.
 
-Configured CONNECTIVITY checks count individual outcomes across both routes.
 Read `map_sends` in run and batch reports for separate CPS and legacy
 attempts, HTTP codes and the final outcome per observed sequence. A failed
 CPS attempt followed by a successful legacy POST counts as a fallback success.
-The failed attempt remains in the configured checks. Untagged events cannot
+Only the Legacy check can use that fallback. Untagged events cannot
 identify the route. Datalog has separate counters. Cloud HTTP `202` confirms
 ingress after Kafka acknowledgment. Check final storage and map visibility
-independently. Route-specific acceptance is not enabled. C3 uses legacy uplink only.
+independently. C3 uses legacy uplink only.
 
 Insight BME680 JSON includes `voc_ppb`, VOC index, level, daily spike count,
 and gas resistance/baseline. Numeric values are preserved, while text
@@ -523,7 +518,8 @@ Debug UART log contract (`log_contract`):
 - warns when `[BUILD]` firmware identity is missing;
 - records firmware `channel` and `profile` as context, without treating
   Testing as a debug mode;
-- requires upload telemetry only for channels enabled in `[uploads]`.
+- checks aggregate upload telemetry only for diagnostic channel thresholds.
+  Route evidence is evaluated separately in `upload_health`.
 
 ## Run Artifacts
 
@@ -585,7 +581,7 @@ runtime/link observations; it does not establish sensor validity or IP readiness
 - `[observations.settings.SENSOR]` for effective per-sensor firmware intervals;
 - `[serial]` for serial silence thresholds;
 - `[log_contract]` for debug UART acceptance signal checks;
-- `[uploads]` for sensors-connectivity and Robonomics Datalog delivery checks.
+- `[uploads]` for the selected Map route and check mode.
 
 Upload success-rate thresholds and sensor range bounds must be finite
 numbers. Omit an unused bound for a custom metric.
@@ -613,36 +609,36 @@ silence_fail_after = "10m"
 startup_window = "10m"
 
 [uploads]
-connectivity = "disabled" # disabled | optional | required
-datalog = "disabled"      # disabled | optional | required
-
-[uploads.connectivity_thresholds]
-min_successes = 1
-min_success_rate = 0.8
-max_consecutive_failures = 5
-
-[uploads.datalog_thresholds]
-min_successes = 1
-min_success_rate = 0.8
-max_consecutive_failures = 3
+route = "legacy"  # legacy | cps
+mode = "optional" # required | optional | disabled
 ```
 
-Use `required` only when the device was provisioned for that channel:
+Select one route per profile. This setting only evaluates the UART evidence.
+Configure sending on the device separately. Omitting `[uploads]` disables
+the check. When choosing a route, set both keys.
 
-- legacy connectivity requires the device address to be added through
-  Robonomics `setDevices`; current C6 firmware can use protobuf instead, and
-  the combined connectivity check cannot enforce legacy-specific delivery;
-- datalog requires an active Robonomics subscription and the device address to
-  be added to it.
+| Route | Minimum evidence during the capture |
+| --- | --- |
+| `legacy` (JSON/CSV) | One unambiguous `route=legacy` POST attempt. No successful response, RWS membership or subscription is required. |
+| `cps` (protobuf) | One matching CPS attempt and CPS success on the same sequence, HTTP 200–208. A successful Legacy fallback cannot satisfy CPS. |
 
-Use `optional` when you want upload statistics and warnings without failing the
-whole burn-in run.
+`required` without evidence produces a technical FAIL (exit 1) and normally
+HOLD for the operator. `optional` records `unconfirmed` without adding a warning
+or blocking acceptance. `disabled` retains diagnostics. Independent findings
+still apply. Datalog has no effect on acceptance.
 
-For CPS/protobuf, readiness involves the chosen endpoint's authorization and
-NodeId/anchor provisioning, rather than legacy membership alone. Until route
-attribution is implemented, `connectivity = "required"` checks only aggregate
-firmware-reported HTTP outcomes; it cannot require a particular transport or
-chain publication.
+Inspect `upload_health.map_check` in the run summary and `devices[].map_check`
+in the batch summary for the route, mode, evidence count, status and reason.
+`map_sends` shows attempts, failures, matched HTTP successes, fallback and
+ambiguous sequences. A successful HTTP response alone cannot establish
+map visibility or blockchain inclusion.
+
+For diagnostic captures without an acceptance mode, aggregate `connectivity`
+and `datalog` checks with per-channel thresholds are available separately.
+Do not combine those keys with `route` or `mode`. For quick, production and
+soak replace the entire diagnostic uploads section, including threshold
+tables, with the two keys above. Enabled aggregate checks cause a
+configuration error before opening the serial port.
 
 ## Batch Config
 

@@ -17,7 +17,7 @@ from altruist_tester.rules.defaults import (
     SensorRange,
 )
 from altruist_tester.rules.presence import canonical_sensor_name
-from altruist_tester.rules.uploads import UploadChannelConfig, UploadMode
+from altruist_tester.rules.uploads import MapCheck, UploadChannelConfig, UploadMode
 from altruist_tester.sensor_contract import METRICS, SETTINGS, validate_settings
 
 BATCH_DEVICE_MODELS = frozenset({"urban", "insight"})
@@ -85,6 +85,7 @@ class TesterConfig:
         default_factory=UploadChannelConfig
     )
     datalog_upload: UploadChannelConfig = field(default_factory=UploadChannelConfig)
+    map_check: MapCheck | None = None
 
     observation_settings: Mapping[str, dict] = field(default_factory=dict)
     observation_rules: Mapping[str, str] = field(default_factory=dict)
@@ -261,6 +262,14 @@ def validate_acceptance_profile(model: str | None, profile: TesterConfig) -> Non
         )
     if model == "insight" and not settings["BME680"]["gas_enabled"]:
         raise ConfigError("Standard Insight acceptance requires gas_enabled = true")
+    if (
+        profile.connectivity_upload.mode != "disabled"
+        or profile.datalog_upload.mode != "disabled"
+    ):
+        raise ConfigError(
+            "Aggregate upload thresholds are diagnostic only. For acceptance use "
+            "[uploads] route = 'legacy' or 'cps' and mode = 'optional' or 'required'"
+        )
 
 
 def _path_value(
@@ -624,6 +633,29 @@ def load_tester_config(path: Path | None) -> TesterConfig:
     serial = _optional_table(data, "serial")
     log_contract = _optional_table(data, "log_contract")
     uploads = _optional_table(data, "uploads")
+    map_check = None
+    if "route" in uploads or "mode" in uploads:
+        if uploads.keys() - {"route", "mode"}:
+            raise ConfigError(
+                "[uploads] route and mode cannot be combined with diagnostic settings"
+            )
+        route = _required_string(uploads.get("route"), "uploads.route").lower()
+        if route not in ("legacy", "cps"):
+            raise ConfigError("uploads.route must be legacy or cps")
+        if "mode" not in uploads:
+            raise ConfigError("uploads.mode is required when selecting a route")
+        map_check = MapCheck(
+            route, _upload_mode(uploads["mode"], "uploads.mode", "disabled")
+        )
+    elif uploads.keys() - {
+        "connectivity",
+        "datalog",
+        "connectivity_thresholds",
+        "datalog_thresholds",
+    }:
+        raise ConfigError(
+            "Unknown [uploads] setting. Use route and mode for Map checks"
+        )
     connectivity_thresholds = _require_mapping(
         uploads.get("connectivity_thresholds", {}),
         "uploads.connectivity_thresholds",
@@ -635,6 +667,7 @@ def load_tester_config(path: Path | None) -> TesterConfig:
 
     settings, rules = _observation_profile(data)
     return TesterConfig(
+        map_check=map_check,
         observation_settings=settings,
         observation_activity_only=_activity_only(data, settings),
         observation_rules=rules,

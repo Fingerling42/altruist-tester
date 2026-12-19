@@ -41,9 +41,9 @@ repeats and incomplete captures. Append rows as needed.
 - [ ] Fitted card — compare a new CSV row per required sensor to this run.
   Record readback and persistence after a safe power cycle separately.
   Preserve files. If necessary repeat with a known good card and record both.
-- [ ] Wi-Fi and local device ID match. Record required routes and results
-  individually. If map visibility is required, verify a new point for this
-  MAC and time. A successful HTTP response alone cannot establish visibility.
+- [ ] Wi-Fi and local device ID match. Record the selected Map route, mode
+  and result. Verify a Legacy POST attempt or a matched CPS HTTP success
+  when required. Keep optional misses and datalog errors for diagnostics.
 
 ## Release and first start
 

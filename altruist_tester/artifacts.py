@@ -102,7 +102,15 @@ def _acceptance_coverage(details: dict[str, Any]) -> Iterator[str]:
     yield "Check separately: SD contents if fitted, local Wi-Fi, controls and release."
 
 
-def _map_lines(sends: dict | None) -> Iterator[str]:
+def _map_lines(sends: dict | None, check: dict | None) -> Iterator[str]:
+    if check:
+        counts = (
+            f", {check['evidence']}={check['count']}" if "evidence" in check else ""
+        )
+        yield (
+            f"Map check: {check['route']} {check['mode']} {check['status']} "
+            f"({check['reason']}{counts})"
+        )
     if not sends:
         return
     if sends["routes"]:
@@ -116,6 +124,14 @@ def _map_lines(sends: dict | None) -> Iterator[str]:
         yield (
             f"Map {route}: {row['attempt']} attempts, {row['success']} successes, "
             f"{row['failure']} failures, HTTP {row['http'] or 'n/a'}"
+        )
+        rate = row["success_rate"]
+        percentage = "n/a" if rate is None else f"{rate:.1%}"
+        yield (
+            f"  Matched HTTP successes: {row['accepted']}/{row['valid_attempts']} "
+            f"({percentage}), pending={row['pending']}, "
+            f"unpaired={row['unpaired']}, ambiguous={row['ambiguous']}, "
+            f"targets={row['targets']}, reasons={row['reasons']}"
         )
     if sends["unclassified_events"]:
         yield f"Unclassified Map events: {sends['unclassified_events']}"
@@ -318,7 +334,12 @@ def _append_final_report_details(lines: list[str], details: dict[str, Any]) -> N
     boot_reset = details.get("boot_reset") or {}
     if startup := details.get("startup"):
         lines.append(_startup_line(startup))
-    lines.extend(_map_lines(details.get("map_sends")))
+    lines.extend(
+        _map_lines(
+            details.get("map_sends"),
+            (details.get("upload_health") or {}).get("map_check"),
+        )
+    )
     if isinstance(boot_reset, dict):
         last_boot = boot_reset.get("last_boot_event")
         last_boot_context = last_boot if isinstance(last_boot, dict) else {}
@@ -525,7 +546,12 @@ def _append_final_report_details(lines: list[str], details: dict[str, Any]) -> N
             ]
         )
     if isinstance(upload_health, dict):
-        lines.extend(["", "Uploads:"])
+        lines.extend(
+            [
+                "",
+                "Upload diagnostics:" if upload_health.get("map_check") else "Uploads:",
+            ]
+        )
         channels = upload_health.get("channels")
         if isinstance(channels, dict):
             for channel_name in sorted(channels):
@@ -948,7 +974,10 @@ def _append_batch_report_device_details(
             lines.append(f"    - {source}: {device_id}")
     if startup := device.get("startup"):
         lines.append(f"  {_startup_line(startup)}")
-    lines.extend(f"  {line}" for line in _map_lines(device.get("map_sends")))
+    lines.extend(
+        f"  {line}"
+        for line in _map_lines(device.get("map_sends"), device.get("map_check"))
+    )
     if datalog := device.get("datalog"):
         lines.append(
             f"  Datalog: {datalog.get('attempts')} attempts, "

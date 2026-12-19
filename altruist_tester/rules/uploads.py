@@ -14,6 +14,40 @@ UploadStatus = Literal["ok", "warn", "fail"]
 
 
 @dataclass(frozen=True, slots=True)
+class MapCheck:
+    route: Literal["legacy", "cps"]
+    mode: UploadMode
+
+    def evaluate(self, stats: UploadStats) -> dict:
+        sends = stats.map_sends.as_dict()
+        row = sends["routes"].get(self.route, {})
+        evidence = "valid_attempts" if self.route == "legacy" else "accepted"
+        count = row.get(evidence, 0)
+        if self.mode == "disabled":
+            status, reason = "disabled", "CHECK_DISABLED"
+        elif count:
+            status, reason = (
+                "confirmed",
+                "LEGACY_ATTEMPT" if self.route == "legacy" else "CPS_ACCEPTED",
+            )
+        else:
+            status = "unconfirmed"
+            reason = (
+                "LEGACY_ATTEMPT_MISSING"
+                if self.route == "legacy"
+                else "CPS_ACCEPTANCE_MISSING"
+            )
+        return dict(
+            route=self.route,
+            mode=self.mode,
+            status=status,
+            reason=reason,
+            evidence=evidence,
+            count=count,
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class UploadChannelConfig:
     """Rule configuration for one upload channel."""
 
@@ -108,6 +142,7 @@ class UploadHealthReport:
     failure_count: int
     findings: tuple[UploadFinding, ...]
     message: str
+    map_check: dict | None = None
 
     @property
     def ok(self) -> bool:
@@ -125,6 +160,7 @@ class UploadHealthReport:
                 for channel, report in sorted(self.channels.items())
             },
             "warning_count": self.warning_count,
+            "map_check": self.map_check,
             "failure_count": self.failure_count,
             "findings": [finding.as_dict() for finding in self.findings],
             "message": self.message,
@@ -278,6 +314,7 @@ def _check_channel(
 def check_upload_health(
     stats: UploadStats,
     *,
+    map_check: MapCheck | None = None,
     connectivity: UploadChannelConfig = DEFAULT_UPLOAD_CHANNEL_CONFIG,
     datalog: UploadChannelConfig = DEFAULT_UPLOAD_CHANNEL_CONFIG,
 ) -> UploadHealthReport:
@@ -294,6 +331,14 @@ def check_upload_health(
     findings = tuple(
         finding for report in channel_reports.values() for finding in report.findings
     )
+    check = map_check.evaluate(stats) if map_check else None
+    if check and check["status"] == "unconfirmed" and check["mode"] == "required":
+        message = (
+            "No unambiguous Legacy POST attempt observed"
+            if check["route"] == "legacy"
+            else "No CPS attempt matched a successful CPS HTTP response"
+        )
+        findings += (UploadFinding("fail", "connectivity", check["reason"], message),)
     warning_count = sum(1 for finding in findings if finding.status == "warn")
     failure_count = sum(1 for finding in findings if finding.status == "fail")
 
@@ -305,11 +350,12 @@ def check_upload_health(
         message = f"{warning_count} upload checks produced warnings"
     else:
         status = "ok"
-        message = "Upload checks passed or were disabled"
+        message = "No blocking upload findings"
 
     return UploadHealthReport(
         status=status,
         channels=channel_reports,
+        map_check=check,
         warning_count=warning_count,
         failure_count=failure_count,
         findings=findings,

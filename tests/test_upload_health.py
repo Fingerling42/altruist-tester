@@ -1,7 +1,11 @@
 import pytest
 
 from altruist_tester.parsers.upload_events import UploadEvent, parse_upload_event
-from altruist_tester.rules.uploads import UploadChannelConfig, check_upload_health
+from altruist_tester.rules.uploads import (
+    MapCheck,
+    UploadChannelConfig,
+    check_upload_health,
+)
 from altruist_tester.uploads import UploadStats
 
 
@@ -68,8 +72,34 @@ def test_fallback_is_one_send_with_two_distinct_transport_results():
     )
     assert stats.map_sends.as_dict() == {
         "routes": {
-            "cps": {"attempt": 1, "success": 0, "failure": 1, "http": {"500": 1}},
-            "legacy": {"attempt": 1, "success": 1, "failure": 0, "http": {"200": 1}},
+            "cps": {
+                "attempt": 1,
+                "success": 0,
+                "failure": 1,
+                "http": {"500": 1},
+                "valid_attempts": 1,
+                "accepted": 0,
+                "pending": 0,
+                "ambiguous": 0,
+                "unpaired": 0,
+                "success_rate": 0.0,
+                "targets": ["test"],
+                "reasons": {"http_error": 1},
+            },
+            "legacy": {
+                "attempt": 1,
+                "success": 1,
+                "failure": 0,
+                "http": {"200": 1},
+                "valid_attempts": 1,
+                "accepted": 1,
+                "pending": 0,
+                "ambiguous": 0,
+                "unpaired": 0,
+                "success_rate": 1.0,
+                "targets": ["test"],
+                "reasons": {},
+            },
         },
         "successes": 1,
         "fallback_successes": 1,
@@ -80,6 +110,10 @@ def test_fallback_is_one_send_with_two_distinct_transport_results():
     assert stats.channel("datalog").failures == 1
     assert stats.channel("connectivity").health_checks == 1
     assert stats.channel("connectivity").success_rate == 0.5
+    for route, status in [("legacy", "ok"), ("cps", "fail")]:
+        check = check_upload_health(stats, map_check=MapCheck(route, "required"))
+        assert check.status == status
+        assert check.map_check["count"] == int(route == "legacy")
     assert (
         check_upload_health(
             stats, connectivity=UploadChannelConfig(mode="required")
@@ -320,3 +354,103 @@ def test_health_reason_in_datalog_is_not_exempted():
     parsed = parse_upload_event("[DATALOG] failed reason=health_get_failed")
     assert parsed is not None and not parsed.is_health_check
     assert _stats(parsed).channel("datalog").failures == 1
+
+
+@pytest.mark.parametrize("route", ["legacy", "cps"])
+@pytest.mark.parametrize("mode", ["optional", "required", "disabled"])
+def test_route_check_without_post(route, mode):
+    stats = _stats(
+        _map_event("failed", 1, "stage=health reason=health_get_failed"),
+        _map_event("failed", 1, "route=shared final=1 reason=time_not_synced"),
+        _map_event("failed", 2, "route=cps final=0 reason=payload_empty"),
+        _map_event("failed", 2, "route=legacy final=1 reason=no_server_available"),
+        _map_event("attempt", 3, "host=cloud"),
+        _map_event("success", 3, "route=cps code=202"),
+        _map_event("success", 4, "route=legacy code=200"),
+        parse_upload_event("[DATALOG] failed reason=rpc_error code=1010"),
+    )
+    report = check_upload_health(stats, map_check=MapCheck(route, mode))
+    assert report.map_check["status"] == (
+        "disabled" if mode == "disabled" else "unconfirmed"
+    )
+    assert report.map_check["count"] == 0
+    assert report.status == ("fail" if mode == "required" else "ok")
+    assert len(report.findings) == int(mode == "required")
+    assert report.warning_count == 0
+    assert report.channels["datalog"].rpc_codes == {"1010": 1}
+
+
+@pytest.mark.parametrize("route", ["legacy", "cps"])
+def test_failed_or_pending_legacy_attempt_and_single_cps_success(route):
+    policy = MapCheck(route, "required")
+    stats = _stats(_map_event("attempt", 1, f"route={route}"))
+    assert policy.evaluate(stats)["count"] == int(route == "legacy")
+    stats.append(
+        _map_event("failed", 1, f"route={route} final=1 reason=http_error code=500")
+    )
+    assert policy.evaluate(stats)["count"] == int(route == "legacy")
+    stats.append(
+        _map_event("attempt", 2, f"route={route} host=node:443/path?secret=hidden")
+    )
+    stats.append(_map_event("success", 2, f"route={route} code=202"))
+    stats.append(
+        _map_event("failed", 3, "route=shared final=1 reason=wifi_disconnected")
+    )
+    assert policy.evaluate(stats)["count"] == (2 if route == "legacy" else 1)
+    row = stats.map_sends.as_dict()["routes"][route]
+    assert row["success_rate"] == 0.5 and row["targets"] == ["node"]
+    assert row["accepted"] == 1 and row["reasons"] == {"http_error": 1}
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "route=legacy route=cps",
+        "seq=1",
+        "stage=probe",
+        "final=1",
+        "code=200",
+        "bad",
+    ],
+)
+def test_ambiguous_attempt_cannot_confirm_either_route(suffix):
+    for route in ["legacy", "cps"]:
+        stats = _stats(
+            _map_event("attempt", 1, f"route={route} {suffix}"),
+            _map_event("success", 1, f"route={route} code=200"),
+        )
+        assert MapCheck(route, "required").evaluate(stats)["count"] == 0
+
+
+def test_duplicate_result_revokes_cps_evidence_and_does_not_leak_to_next_send():
+    policy = MapCheck("cps", "required")
+    stats = _stats(
+        _map_event("attempt", 3, "route=cps"),
+        _map_event("success", 3, "route=cps code=208"),
+    )
+    assert policy.evaluate(stats)["count"] == 1
+    stats.append(_map_event("success", 3, "route=cps code=202"))
+    stats.append(_map_event("attempt", 4, "route=cps host=a"))
+    stats.append(_map_event("success", 4, "route=cps host=b code=202"))
+    assert policy.evaluate(stats)["count"] == 0
+    assert stats.map_sends.as_dict()["routes"]["cps"]["ambiguous"] == 2
+
+
+def test_unclassified_and_contradictory_events_do_not_prove_a_route():
+    stats = _stats(
+        _map_event("attempt", 1, "route=other"),
+        _map_event("attempt", 1, "route=legacy"),
+        _map_event("attempt", 2, "route=cps"),
+        _map_event("failed", 2, "route=cps final=0 reason=http_error code=403"),
+        _map_event("attempt", 2, "route=legacy"),
+        _map_event("success", 2, "route=cps code=202"),
+        _map_event("attempt", 3, "route=cps"),
+        _map_event("success", 3, "route=cps code=403 code=202"),
+        _map_event("attempt", 4, "route=legacy stage=health"),
+    )
+    sends = stats.map_sends.as_dict()
+    assert sends["unclassified_events"] == 1
+    assert sends["routes"]["legacy"]["valid_attempts"] == 0
+    assert sends["routes"]["cps"]["valid_attempts"] == 0
+    assert sends["routes"]["cps"]["accepted"] == 0
+    assert stats.channel("connectivity").health_checks == 1

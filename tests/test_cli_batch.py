@@ -1015,6 +1015,14 @@ def test_batch_report_lists_all_device_findings(monkeypatch, tmp_path):
                             "failure": 0,
                             "success": 2,
                             "http": {"200": 2},
+                            "valid_attempts": 2,
+                            "accepted": 2,
+                            "success_rate": 1.0,
+                            "pending": 0,
+                            "unpaired": 0,
+                            "ambiguous": 0,
+                            "targets": ["test"],
+                            "reasons": {},
                         }
                     },
                     "successes": 2,
@@ -1024,6 +1032,14 @@ def test_batch_report_lists_all_device_findings(monkeypatch, tmp_path):
                     "unclassified_events": 0,
                 },
                 "upload_health": {
+                    "map_check": {
+                        "route": "cps",
+                        "mode": "optional",
+                        "status": "unconfirmed",
+                        "reason": "CPS_ACCEPTANCE_MISSING",
+                        "evidence": "accepted",
+                        "count": 0,
+                    },
                     "channels": {
                         "datalog": {
                             "attempts": 1,
@@ -1032,7 +1048,7 @@ def test_batch_report_lists_all_device_findings(monkeypatch, tmp_path):
                             "rpc_codes": {"1010": 1},
                             "last_reason": "unverified response",
                         }
-                    }
+                    },
                 },
                 "measurement_coverage": {
                     "slow": {"SDS.P1": {"fresh": 17, "nominal": 18, "percent": 94.4}},
@@ -1079,6 +1095,13 @@ def test_batch_report_lists_all_device_findings(monkeypatch, tmp_path):
     assert "SDS UART snapshots: 15 received, 1 missed, first seq 2" in report
     assert "17/18 (94.4%) fresh per metric" in report
     assert "Map legacy: 2 attempts, 2 successes" in report
+    assert "Matched HTTP successes: 2/2 (100.0%)" in report
+    assert "Map check: cps optional unconfirmed" in report
+    assert summary["devices"][0]["map_check"]["reason"] == "CPS_ACCEPTANCE_MISSING"
+    assert (
+        summary["device_results"][0]["upload_health"]["map_check"]
+        == summary["devices"][0]["map_check"]
+    )
     assert "Datalog: 1 attempts, 0 successes, 1 failures" in report
     assert "RPC 1010 x1" in report and "unverified response" not in report
     assert summary["devices"][0]["datalog"] == {

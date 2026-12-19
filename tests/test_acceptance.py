@@ -8,8 +8,11 @@ from typer.testing import CliRunner
 from altruist_tester.acceptance import assess_capture, startup_evidence
 from altruist_tester.cli import app
 from altruist_tester.config import ConfigError, capture_window, load_batch_config
+from altruist_tester.parsers.upload_events import parse_upload_event
 from altruist_tester.ports import SerialPortInfo
+from altruist_tester.rules.uploads import MapCheck, check_upload_health
 from altruist_tester.serial_logger import SerialLogStats
+from altruist_tester.uploads import UploadStats
 from tests.cli_helpers import (
     patch_batch_worker_processes,
     worker_arg,
@@ -564,6 +567,12 @@ def test_missing_named_port_keeps_attempt_without_guessing_mac(
     assert summary["expected_mac"] == MAC and summary["status"] == "failed"
     assert summary["device_identity"]["device_id"] is None
     assert summary["acceptance"]["reason"] == "missing_serial_port"
+    assert summary["upload_health"]["map_check"] == {
+        "route": "legacy",
+        "mode": "optional",
+        "status": "not_evaluated",
+        "reason": "missing_serial_port",
+    }
     assert "verdict" not in summary and not (run / "serial.log").read_bytes()
     assert ("did not appear" in summary["message"]) == wait
     assert result.output.count("did not appear") == int(wait)
@@ -605,6 +614,43 @@ def test_upload_hold_identifies_affected_channels_without_echoing_responses(
     assert "private" not in action
 
 
+@pytest.mark.parametrize("model", ["urban", "insight"])
+@pytest.mark.parametrize(
+    "route,mode,expected",
+    [
+        ("legacy", "required", "PASS"),
+        ("cps", "required", "HOLD"),
+        ("cps", "optional", "PASS"),
+    ],
+)
+def test_route_action_with_datalog_rpc_and_independent_findings(
+    model, route, mode, expected
+):
+    stats = UploadStats()
+    for line in (
+        "[DATALOG] failed reason=rpc_error code=1010",
+        "[CONNECTIVITY] attempt channel=sensors-connectivity seq=1 route=legacy",
+        "[CONNECTIVITY] failed channel=sensors-connectivity seq=1 route=legacy "
+        "final=1 reason=http_error code=500",
+    ):
+        stats.append(parse_upload_event(line))
+    report = check_upload_health(stats, map_check=MapCheck(route, mode))
+    for extra, action in [((), expected), ((BUDGET,), "FAIL")]:
+        findings = [(f.status, "upload_health", f.code) for f in report.findings]
+        details = capture(*findings, *extra)
+        details["firmware_build"]["last_build_event"]["model"] = model
+        details["sensor_observations"]["sensors"][0]["model"] = model
+        details["measurement_coverage"] = {"gas_readings": {"updated": 3}}
+        details["upload_health"] = report.as_dict()
+        choice = assess_capture("production", model, MAC, details)
+        assert choice["decision"] == action
+        if action == "HOLD":
+            assert choice["reason"] == "CPS_ACCEPTANCE_MISSING"
+            assert "CPS" in choice["action"]
+        if action == "FAIL":
+            assert choice["reason"] == "SENSOR_ERROR_BUDGET"
+
+
 def test_mode_from_generator_to_batch_worker_and_report(monkeypatch, tmp_path):
     config = tmp_path / "batch.toml"
     output = tmp_path / "runs"
@@ -633,6 +679,8 @@ def test_mode_from_generator_to_batch_worker_and_report(monkeypatch, tmp_path):
     assert result.exit_code == 0, result.output
     cfg = load_batch_config(config)
     assert cfg.mode == "production" and cfg.duration_seconds == 5400
+    preview = runner.invoke(app, ["batch", "--config", str(config), "--dry-run"])
+    assert preview.exit_code == 0 and "Map check: legacy optional" in preview.output
     started = []
     details = capture(DAMAGE)
     details["acceptance"] = assess_capture("production", "urban", MAC, details)

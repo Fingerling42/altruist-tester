@@ -234,6 +234,10 @@ def _print_batch_dry_run(config: BatchConfig) -> None:
         typer.echo(f"    port: {device.port}")
         typer.echo(f"    port_exists: {port_exists}")
         typer.echo(f"    config: {_format_optional_path(device.effective_config)}")
+        if config.mode:
+            check = load_tester_config(device.effective_config).map_check
+            selection = f"{check.route} {check.mode}" if check else "disabled"
+            typer.echo(f"    Map check: {selection}")
         identity = detect_device_identity(
             device.port,
             port_infos=port_infos,
@@ -713,6 +717,7 @@ def _batch_device_entry(device_result: dict[str, object]) -> dict[str, object]:
         "measurement_coverage": device_result.get("measurement_coverage"),
         "startup": device_result.get("startup"),
         "map_sends": device_result.get("map_sends"),
+        "map_check": (device_result.get("upload_health") or {}).get("map_check"),
         "firmware_commit": device_result.get("firmware_commit"),
         "datalog": {
             k: datalog[k]
@@ -1629,6 +1634,7 @@ def _rule_engine_config(
         silence_fail_after_seconds=tester_config.silence_fail_after_seconds,
         connectivity_upload=tester_config.connectivity_upload,
         datalog_upload=tester_config.datalog_upload,
+        map_check=tester_config.map_check,
         log_contract_startup_window_seconds=(
             tester_config.log_contract_startup_window_seconds
         ),
@@ -2290,6 +2296,16 @@ def run(
     def fail_capture(reason: str, message: str, details: dict | None = None) -> None:
         finished_at = utc_now()
         artifacts.append_event("run_failed", reason=reason, message=message)
+        if tester_config.map_check and not (details or {}).get("upload_health"):
+            details = dict(details or {})
+            details["upload_health"] = {
+                "map_check": {
+                    "route": tester_config.map_check.route,
+                    "mode": tester_config.map_check.mode,
+                    "status": "not_evaluated",
+                    "reason": reason,
+                }
+            }
         if mode:
             retry = reason in {
                 "missing_serial_port",
@@ -2439,6 +2455,7 @@ def run(
         # A short window cannot establish missing, late or unrecovered readings.
         partial = {
             "capture_interrupted": True,
+            "upload_health": rule_result.reports.upload_health.as_dict(),
             "startup": startup,
             "map_sends": stats.upload_stats.map_sends.as_dict(),
             "serial_lines_read": stats.lines_read,

@@ -106,6 +106,10 @@ def confirmed_failure(f: dict[str, Any]) -> bool:
 
 
 def _upload_action(details: dict, finding: dict) -> str | None:
+    if finding.get("code") == "LEGACY_ATTEMPT_MISSING":
+        return "Check Legacy JSON/CSV sending, Wi-Fi, time and server selection"
+    if finding.get("code") == "CPS_ACCEPTANCE_MISSING":
+        return "Check CPS attempts, HTTP responses, time and endpoint authorization"
     channels = details.get("upload_health", {}).get("channels", {})
     if finding.get("rule") != "upload_health" and finding.get("code") not in {
         "LOG_CONTRACT_DATALOG_UPLOAD_MISSING",

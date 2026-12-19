@@ -6,10 +6,7 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
-from altruist_tester.parsers.boot_events import (
-    parse_fields_with_spaces,
-    parse_key_value_fields,
-)
+from altruist_tester.parsers.boot_events import parse_fields_with_spaces
 
 UploadChannel = Literal["connectivity", "datalog"]
 UploadStatus = Literal["attempt", "success", "failure"]
@@ -36,6 +33,7 @@ class UploadEvent:
     target: str | None = None
     reason: str | None = None
     raw_fields: dict[str, str] | None = None
+    ambiguous: bool = False
 
     @property
     def is_health_check(self) -> bool:
@@ -54,6 +52,7 @@ class UploadEvent:
             "target": self.target,
             "reason": self.reason,
             "raw_fields": self.raw_fields or {},
+            **({"ambiguous": True} if self.ambiguous else {}),
         }
 
 
@@ -72,7 +71,14 @@ def _parse_connectivity_event(match: re.Match[str]) -> UploadEvent | None:
     sequence = int(match.group("sequence"))
     if sequence > 0xFFFFFFFF:
         return None
-    fields = parse_key_value_fields(match.group("fields") or "")
+    # Never choose the last of two conflicting route, sequence or status fields.
+    fields = {}
+    ambiguous = False
+    for token in (match.group("fields") or "").split():
+        key, _, value = token.partition("=")
+        if not value or key in fields or key in {"seq", "channel"}:
+            ambiguous = True
+        fields[key] = value
     status = match.group("status")
     target = fields.get("host")
 
@@ -90,6 +96,7 @@ def _parse_connectivity_event(match: re.Match[str]) -> UploadEvent | None:
             target=target,
             reason=f"{reason} {details}" if details else reason,
             raw_fields=fields,
+            ambiguous=ambiguous,
         )
 
     return UploadEvent(
@@ -99,6 +106,7 @@ def _parse_connectivity_event(match: re.Match[str]) -> UploadEvent | None:
         target=target,
         reason=_format_fields(fields, exclude=frozenset({"host", "route", "final"})),
         raw_fields=fields,
+        ambiguous=ambiguous,
     )
 
 
