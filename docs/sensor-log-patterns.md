@@ -433,6 +433,16 @@ starts at the previous snapshot; a snapshot gap cannot be replaced with an
 invented zero interval. Open gaps include time since subsystem start before
 the first success. Repeated completed windows are immutable.
 
+For controlled sound, the same interval also carries `successful_blocks`
+and `level_sum_dba` as a pair. The sum uses each successful block's
+integer dBA level (0–255). Both counters restart after each formed
+snapshot, including a state transition. For consecutive snapshots the
+count must match the change in total successes. After a lost snapshot
+it can only account for part or all of that change. A partial pair,
+inconsistent count or impossible sum violates the contract. Without the
+pair an interval supplies no acoustic response evidence. An empty interval
+has zero sum and no mean. Neither field creates an extra sensor sample.
+
 `windows` holds the two last completed consecutive non-overlapping windows:
 seq, start_ms, end_ms, active_ms=300000, successful_blocks. `window_current`
 is mandatory and has seq, start_ms, active_ms<300000 and successful_blocks.

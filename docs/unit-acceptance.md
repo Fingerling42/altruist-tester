@@ -33,8 +33,9 @@ repeats and incomplete captures. Append rows as needed.
 
 - [ ] Match BOOT, HEALTH, BUILD, MAC, full profile and required sensor coverage.
   Review interruptions and earlier failures. Document the fix and retest.
-- [ ] Urban microphone, if tested with sound — record position, reference,
-  background, response and return to background. Account for SDS pauses.
+- [ ] Urban microphone — record activity alone or [activity plus sound](raspberry-pi-24h-runbook.md#urban-sound-check).
+  For sound, record position, source, volume, actual playback times, minimum
+  rise and all three medians from `measurement_coverage.sound`. Check SDS pauses.
   Activity or a numeric level alone cannot verify the opening.
 - [ ] Insight — record at least three fresh valid gas readings. Note new VOC
   calculations and initial waiting separately. Initial waiting alone is

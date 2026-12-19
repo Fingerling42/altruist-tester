@@ -503,9 +503,9 @@ def _noise(value: Any, snapshot: dict) -> dict:
         pause_seq != 0 or (pause_start is None and excluded == 0),
         "pause_sequence_conflict",
     )
-    interval = obj(value.get("interval"), "missing_noise_interval")
+    raw_interval = obj(value.get("interval"), "missing_noise_interval")
     interval = {
-        k: number(interval.get(k), maximum=MAX_CLOCK)
+        k: number(raw_interval.get(k), maximum=MAX_CLOCK)
         for k in (
             "start_ms",
             "end_ms",
@@ -514,6 +514,14 @@ def _noise(value: Any, snapshot: dict) -> dict:
             "open_gap_active_ms",
         )
     }
+    if "successful_blocks" in raw_interval or "level_sum_dba" in raw_interval:
+        blocks = number(raw_interval.get("successful_blocks"), maximum=success)
+        level_sum = number(raw_interval.get("level_sum_dba"), maximum=255 * blocks)
+        require(
+            not blocks or (last_ok is not None and last_ok >= interval["start_ms"]),
+            "noise_level_time_conflict",
+        )
+        interval.update(successful_blocks=blocks, level_sum_dba=level_sum)
     require(
         started <= interval["start_ms"] <= interval["end_ms"] == now
         and interval["start_ms"] <= interval["max_gap_end_ms"] <= now

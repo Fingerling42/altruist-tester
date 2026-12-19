@@ -1,5 +1,6 @@
 """Command line interface for the Altruist tester."""
 
+import math
 import os
 import shutil
 import signal
@@ -10,7 +11,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Protocol
 
@@ -80,6 +81,7 @@ from altruist_tester.serial_logger import (
     SerialSettingsError,
     capture_raw_serial,
 )
+from altruist_tester.sound import PHASE, SoundCheck
 
 DEFAULT_OUTPUT_DIR = Path("runs")
 BATCH_PROGRESS_INTERVAL_SECONDS = 10.0
@@ -206,6 +208,44 @@ def _format_batch_identity(identity: DeviceIdentity) -> str:
     if identity.usb_serial is not None:
         parts.append(f"usb_serial={identity.usb_serial}")
     return ", ".join(parts)
+
+
+def _sound_check(
+    mode: str | None, duration: int, rise: float | None, start: str | None
+) -> SoundCheck | None:
+    if rise is None and start is None:
+        return None
+    if mode != "production" or rise is None or not math.isfinite(rise) or rise <= 0:
+        raise typer.BadParameter(
+            "Sound requires production and a positive finite --sound-rise-db"
+        )
+    now = utc_now()
+    try:
+        when = (
+            datetime.fromisoformat(start)
+            if start is not None
+            else (now + timedelta(minutes=6)).replace(microsecond=0)
+        )
+    except ValueError as exc:
+        raise typer.BadParameter(
+            "Use an ISO timestamp with UTC offset for --sound-start"
+        ) from exc
+    if (
+        when.tzinfo is None
+        or not PHASE <= when - now <= timedelta(seconds=duration) - 2 * PHASE
+    ):
+        raise typer.BadParameter(
+            "--sound-start needs a UTC offset, 4 min before and 8 min remaining"
+        )
+    return SoundCheck(when.astimezone(UTC), rise)
+
+
+def _show_sound(check: SoundCheck, *, preview: bool = False) -> None:
+    label = "Preview only" if preview else "Play external sound"
+    typer.echo(
+        f"Urban: {label} from {check.start.isoformat()} "
+        f"to {(check.start + PHASE).isoformat()} (minimum rise {check.rise_db:g} dB)"
+    )
 
 
 def _print_batch_dry_run(config: BatchConfig) -> None:
@@ -395,6 +435,15 @@ def _batch_worker_command(
     ]
     if config.mode:
         command.extend(["--mode", config.mode])
+    if config.sound and device.model == "urban":
+        command.extend(
+            [
+                "--sound-start",
+                config.sound.start.isoformat(),
+                "--sound-rise-db",
+                str(config.sound.rise_db),
+            ]
+        )
     if device.effective_config is not None:
         command.extend(["--config", str(device.effective_config)])
     command.extend(
@@ -1144,6 +1193,8 @@ def _write_final_batch_artifacts(
     if mode:
         for device in device_results:
             choice = device.get("acceptance")
+            sound = artifacts.config.sound if device["model"] == "urban" else None
+            response = (device.get("measurement_coverage") or {}).get("sound") or {}
             if (
                 not isinstance(choice, dict)
                 or choice.get("mode") != mode
@@ -1160,6 +1211,13 @@ def _write_final_batch_artifacts(
                         or device["worker_returncode"] != 0
                         or device["status"] != "completed"
                         or device["firmware_commit"] == "unknown"
+                        or (
+                            sound
+                            and (
+                                response.get("status") != "observed"
+                                or not sound.schedule().items() <= response.items()
+                            )
+                        )
                         or _device_identity_value(device, "conflicts")
                         or _device_identity_value(device, "device_id")
                         != device["expected_mac"]
@@ -1922,6 +1980,14 @@ def _retry_slot(config: BatchConfig, slot: str, previous: Path) -> BatchConfig:
 
 @app.command()
 def batch(
+    sound_rise_db: Annotated[
+        float | None,
+        typer.Option(help="Urban production: minimum rise for a shared sound."),
+    ] = None,
+    sound_start: Annotated[
+        str | None,
+        typer.Option(help="External sound start (ISO with offset, default in 6 min)."),
+    ] = None,
     retry_slot: Annotated[
         str | None,
         typer.Option("--retry-slot", help="Repeat one slot with --previous-batch."),
@@ -2058,6 +2124,19 @@ def batch(
             "Review prior decisions separately."
         )
 
+    sound = _sound_check(
+        batch_config.mode, batch_config.duration_seconds, sound_rise_db, sound_start
+    )
+    if sound:
+        urban = [d for d in batch_config.devices if d.model == "urban"]
+        if not urban or any(
+            "ICS43434.main"
+            in load_tester_config(d.effective_config).observation_activity_only
+            for d in urban
+        ):
+            raise typer.BadParameter("Sound requires full Urban profiles")
+        batch_config = replace(batch_config, sound=sound)
+
     if require_expected_mac:
         missing_slots = [
             device.slot
@@ -2071,6 +2150,8 @@ def batch(
                 param_hint="--require-expected-mac",
             )
 
+    if sound:
+        _show_sound(sound, preview=dry_run)
     if dry_run:
         _print_batch_dry_run(batch_config)
         return
@@ -2088,6 +2169,14 @@ def batch(
 
 @app.command()
 def run(
+    sound_rise_db: Annotated[
+        float | None,
+        typer.Option(help="Urban production: minimum rise for a shared sound."),
+    ] = None,
+    sound_start: Annotated[
+        str | None,
+        typer.Option(help="External sound start (ISO with offset, default in 6 min)."),
+    ] = None,
     port: Annotated[
         Path | None,
         typer.Option(
@@ -2239,6 +2328,12 @@ def run(
             validate_acceptance_profile(device_model, tester_config)
         except ConfigError as exc:
             raise typer.BadParameter(str(exc), param_hint="--config") from exc
+    sound = _sound_check(mode, duration_seconds, sound_rise_db, sound_start)
+    if sound and (
+        device_model != "urban"
+        or "ICS43434.main" in tester_config.observation_activity_only
+    ):
+        raise typer.BadParameter("Sound requires a full Urban profile")
     expected_sensors = (*tester_config.expected_sensors, *(expected_sensor or ()))
     expected_metrics = (*tester_config.expected_metrics, *(expected_metric or ()))
     try:
@@ -2298,6 +2393,9 @@ def run(
     def fail_capture(reason: str, message: str, details: dict | None = None) -> None:
         finished_at = utc_now()
         artifacts.append_event("run_failed", reason=reason, message=message)
+        if sound:
+            details = dict(details or {})
+            details.setdefault("measurement_coverage", {})["sound"] = sound.report()
         if tester_config.map_check and not (details or {}).get("upload_health"):
             details = dict(details or {})
             details["upload_health"] = {
@@ -2372,6 +2470,9 @@ def run(
         verify_expected_usb()
         with serial.Serial(str(resolved_port), baudrate=baud, timeout=1) as serial_port:
             verify_expected_usb()
+            if sound:
+                _show_sound(sound)
+                artifacts.append_event("sound_scheduled", **sound.schedule())
             serial_opened = True
             write_worker_status(
                 status_file,
@@ -2394,6 +2495,7 @@ def run(
                 observation_settings=dict(tester_config.observation_settings),
                 observation_rules=dict(tester_config.observation_rules),
                 observation_activity_only=tester_config.observation_activity_only,
+                sound=sound,
                 **({"expected_device_id": expected_mac} if expected_mac else {}),
             )
     except SerialSettingsError as exc:
@@ -2551,6 +2653,8 @@ def run(
         "map_sends": stats.upload_stats.map_sends.as_dict(),
         "device_identity": final_device_identity,
     }
+    if sound:
+        final_details["measurement_coverage"]["sound"] = sound.report()
     if mode:
         choice = assess_capture(mode, device_model, expected_mac, final_details)
         final_details.update(acceptance=choice, expected_mac=expected_mac)

@@ -166,6 +166,16 @@ def _startup_line(startup: dict) -> str:
 def _measurement_lines(coverage: dict | None) -> Iterator[str]:
     if not coverage:
         return
+    if sound := coverage.get("sound"):
+        yield (
+            f"Urban sound: {sound['status']}, "
+            f"{sound['start_utc']} to {sound['stop_utc']}, "
+            f"minimum rise {sound['min_rise_db']:g} dB"
+        )
+        for phase, count in sound["intervals"].items():
+            value = sound["median_dba"].get(phase)
+            level = "unavailable" if value is None else f"{value:.2f} dBA"
+            yield f"  {phase}: {count} intervals, median {level}"
     if coverage.get("interrupted"):
         yield "Measurement coverage unavailable across device reboots."
         return
@@ -887,6 +897,11 @@ def _write_batch_summary(
         "duration": artifacts.config.duration_input,
         "duration_sec": artifacts.config.duration_seconds,
         **({"mode": artifacts.config.mode} if artifacts.config.mode else {}),
+        **(
+            {"sound": artifacts.config.sound.schedule()}
+            if artifacts.config.sound
+            else {}
+        ),
         "baud": artifacts.config.baud,
         "output_dir": str(artifacts.config.output_dir),
         "device_config": (

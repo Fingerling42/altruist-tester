@@ -324,6 +324,21 @@ def assess_capture(
             _upload_action(details, findings[0] if findings else {})
             or "Review remaining findings",
         )
+    sound = details.get("measurement_coverage", {}).get("sound")
+    if sound is not None and sound["status"] != "observed":
+        if sound["status"] == "incomplete":
+            return decision(
+                mode,
+                "RETEST",
+                "SOUND_INCOMPLETE",
+                "Check debug interval levels, timing and USB. Repeat the sound check",
+            )
+        return decision(
+            mode,
+            "HOLD",
+            "SOUND_RESPONSE_UNCONFIRMED",
+            "Check background, speaker and microphone opening. Repeat the sound check",
+        )
     if model == "insight" and gas.get("valid", 0) < 3:
         return decision(
             mode,

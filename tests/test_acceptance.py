@@ -1,4 +1,5 @@
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ from altruist_tester.parsers.upload_events import parse_upload_event
 from altruist_tester.ports import SerialPortInfo
 from altruist_tester.rules.uploads import MapCheck, check_upload_health
 from altruist_tester.serial_logger import SerialLogStats
+from altruist_tester.sound import SoundCheck
 from altruist_tester.uploads import UploadStats
 from tests.cli_helpers import (
     patch_batch_worker_processes,
@@ -676,6 +678,124 @@ def test_route_action_with_datalog_rpc_and_independent_findings(
             assert "CPS" in choice["action"]
         if action == "FAIL":
             assert choice["reason"] == "SENSOR_ERROR_BUDGET"
+
+
+@pytest.mark.parametrize(
+    "status,expected",
+    [
+        ("observed", "PASS"),
+        ("incomplete", "RETEST"),
+        ("weak_response", "HOLD"),
+        ("background_changed", "HOLD"),
+    ],
+)
+def test_sound_never_overrides_failure(status, expected):
+    for findings in [(), (BUDGET,)]:
+        details = capture(*findings)
+        details["measurement_coverage"] = {"sound": {"status": status}}
+        result = assess_capture("production", "urban", MAC, details)
+        assert result["decision"] == ("FAIL" if findings else expected)
+        assert result["shipment_authorized"] is False
+
+
+@pytest.mark.parametrize("rise", ["0", "-1", "nan", "inf", "10"])
+def test_sound_requires_positive_rise_and_full_urban_profile(rise):
+    result = CliRunner().invoke(
+        app,
+        [
+            "run",
+            "--port",
+            "/dev/missing",
+            "--expected-mac",
+            MAC,
+            "--device-model",
+            "urban",
+            "--mode",
+            "production",
+            "--config",
+            str(PROFILE),
+            "--sound-rise-db",
+            rise,
+        ],
+    )
+    assert result.exit_code == 2
+    assert ("full Urban" if rise == "10" else "positive finite") in result.output
+
+
+def test_shared_sound_is_checked_per_urban_and_skips_insight(monkeypatch, tmp_path):
+    now = datetime(2026, 12, 19, tzinfo=UTC)
+    monkeypatch.setattr("altruist_tester.cli.utc_now", lambda: now)
+    check = SoundCheck(now + timedelta(minutes=6), 10)
+    output = tmp_path / "runs"
+    cfg = tmp_path / "batch.toml"
+    parts = [f'[batch]\nmode = "production"\noutput_dir = "{output}"']
+    summaries = {}
+    for slot, model in enumerate(["urban", "urban", "insight"]):
+        mac = f"01020304050{slot}"
+        port = f"/dev/slot{slot}"
+        profile = PROFILE.with_name(f"{model}.example.toml")
+        parts.append(f"""[[devices]]
+slot = "slot{slot}"
+port = "{port}"
+expected_mac = "{mac}"
+model = "{model}"
+config = "{profile}"
+""")
+        details = capture()
+        details["status"] = "completed"
+        details["device_identity"] = dict(
+            device_id=mac, usb_device_id=mac, serial_log_device_ids=[mac]
+        )
+        details["sensor_observations"]["sensors"] = [dict(model=model, device_id=mac)]
+        details["firmware_build"]["last_build_event"]["model"] = model
+        if slot == 0:
+            check.levels = dict(before=[40] * 3, during=[52] * 3, after=[41] * 3)
+            details["measurement_coverage"] = {"sound": check.report()}
+        if model == "insight":
+            details["measurement_coverage"] = {
+                "gas_readings": dict(
+                    valid=3,
+                    updated=3,
+                    warming=0,
+                    cooling=0,
+                    unavailable=0,
+                    initial_wait=0,
+                )
+            }
+        details["acceptance"] = assess_capture("production", model, mac, details)
+        summaries[port] = details
+    cfg.write_text("\n".join(parts))
+    started = []
+    patch_batch_worker_processes(
+        monkeypatch, started=started, summaries_by_port=summaries
+    )
+    args = ["batch", "--config", str(cfg), "--sound-rise-db", "10"]
+    preview = CliRunner().invoke(app, [*args, "--dry-run"])
+    assert preview.exit_code == 0 and check.start.isoformat() in preview.output
+    for start in (
+        "invalid",
+        "2026-12-19T00:10:00",
+        now.isoformat(),
+        (now + timedelta(minutes=85)).isoformat(),
+    ):
+        bad = CliRunner().invoke(app, [*args, "--sound-start", start, "--dry-run"])
+        assert bad.exit_code == 2 and "--sound-start" in bad.output
+    assert not started
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 2, result.output
+    for worker in started[:2]:
+        assert worker_arg(worker.args, "--sound-start") == check.start.isoformat()
+        assert worker_arg(worker.args, "--sound-rise-db") == "10.0"
+    assert "--sound-start" not in started[2].args
+    batch = next(output.iterdir())
+    summary = json.loads((batch / "batch_summary.json").read_text())
+    assert summary["sound"] == check.schedule()
+    assert summary["acceptance_counts"] == {"PASS": 2, "RETEST": 1}
+    assert summary["devices"][1]["acceptance"]["reason"] == "INCOMPLETE_WORKER"
+    assert (
+        "during: 3 intervals, median 52.00 dBA"
+        in (batch / "batch_report.txt").read_text()
+    )
 
 
 def test_mode_from_generator_to_batch_worker_and_report(monkeypatch, tmp_path):

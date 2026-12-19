@@ -139,8 +139,16 @@ HOLD for the unsupported channel unless there is independent failure evidence.
 Use `configs/urban.example.toml` when the debug firmware publishes paired
 `noiseAvg` and `noiseMax` measurements in UART v2. Use the activity profile
 only for an explicit probe-only channel. A full measurement capture can
-verify dBA values, signal timing and failed blocks. A controlled sound test
-and microphone calibration are separate checks.
+verify dBA values, signal timing and failed blocks. This is the default
+production microphone check.
+
+For activity plus sound, add `--sound-rise-db DB` to `run` or `batch` in
+production. Choose the minimum rise in dB for the stand. The tester prints a
+four-minute UTC slot for a shared external speaker. The operator plays the
+sound. Use `--sound-start` with an ISO timestamp and offset to schedule it
+explicitly. Each Urban gets a separate `measurement_coverage.sound` result.
+Insight slots are unaffected. See the [stand procedure](docs/raspberry-pi-24h-runbook.md#urban-sound-check)
+for timing, evidence limits and calibration.
 
 Use `configs/insight.example.toml` for full BME680 measurements.
 For Insight production, require at least three fresh, valid gas readings

@@ -33,6 +33,7 @@ from altruist_tester.parsers.upload_events import (
 )
 from altruist_tester.samples import SensorSampleSeries
 from altruist_tester.sensor_observations import SensorObservationTracker
+from altruist_tester.sound import SoundCheck
 from altruist_tester.uploads import UploadStats
 
 Number = int | float
@@ -610,6 +611,7 @@ def capture_raw_serial(
     observation_settings: dict | None = None,
     observation_rules: dict | None = None,
     observation_activity_only: tuple[str, ...] = (),
+    sound: SoundCheck | None = None,
 ) -> SerialLogStats:
     """Capture raw serial output until the requested duration elapses.
 
@@ -659,6 +661,7 @@ def capture_raw_serial(
         expected_settings=observation_settings,
         profile_rules=observation_rules or {},
         activity_only=observation_activity_only,
+        sound=sound,
     )
     upload_stats = UploadStats()
     serial_device_ids: list[str] = []

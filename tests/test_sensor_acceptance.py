@@ -18,6 +18,7 @@ from altruist_tester.sensor_observations import (
     observation_findings,
 )
 from altruist_tester.serial_logger import BuildEventsSummary, SerialLogStats
+from altruist_tester.sound import SoundCheck
 from tests.helpers import uart_settings, uart_snapshot
 
 START = datetime(2026, 11, 18, 23, 59, tzinfo=UTC)
@@ -639,6 +640,78 @@ def test_coverage_counts_nominal_periods_and_unseen_required_sensors():
     assert results(tracker, 5400) == before
     report["issues"]["reboot"] = 1
     assert measurement_coverage(report, 5400) == {"interrupted": True}
+
+
+@pytest.mark.parametrize(
+    "signal,after,expected",
+    [
+        (50, 40, "observed"),
+        (49, 40, "weak_response"),
+        (55, 55, "background_changed"),
+        (65, 50, "background_changed"),
+    ],
+)
+def test_controlled_sound_uses_distinct_intervals_not_send_aggregates(
+    signal, after, expected
+):
+    check = SoundCheck(START + timedelta(seconds=240), 10)
+    tracker = SensorObservationTracker(capture_started_at=START, sound=check)
+    feed(tracker, audio(at=0, blocks=0, gap=0))
+    windows = []
+    for i in range(1, 25):
+        if i % 10 == 0:
+            windows.append(
+                dict(
+                    seq=i // 10,
+                    start_ms=(i - 10) * 30000,
+                    end_ms=i * 30000,
+                    active_ms=300000,
+                    successful_blocks=750,
+                )
+            )
+        frame = audio(at=i * 30000, blocks=i * 75, snapshot_seq=i + 1, windows=windows)
+        level = 40 if i <= 8 else signal if i <= 16 else after
+        if i == 10:
+            level = 110  # One loud transient cannot qualify a quiet device.
+        frame["_observations"]["noise"]["interval"].update(
+            start_ms=(i - 1) * 30000, successful_blocks=75, level_sum_dba=75 * level
+        )
+        delay = 8 if i == 4 else 0
+        feed(tracker, frame, i * 30 + delay)
+        feed(tracker, frame, i * 30 + delay)
+    report = check.report()
+    assert report["status"] == expected
+    assert report["intervals"] == dict(before=5, during=6, after=6)
+    assert report["median_dba"] == dict(before=40, during=signal, after=after)
+    reboot = audio(at=0, blocks=0, gap=0)
+    reboot["_observations"]["boot_id"] = "c-d"
+    feed(tracker, reboot, 750)
+    assert check.report()["status"] == "incomplete"
+
+
+@pytest.mark.parametrize(
+    "case", ["missing", "paused", "partial", "wrong_blocks", "bad_sum"]
+)
+def test_unusable_sound_intervals(case):
+    check = SoundCheck(START + timedelta(seconds=240), 10)
+    tracker = SensorObservationTracker(capture_started_at=START, sound=check)
+    feed(tracker, audio(at=30000, blocks=75))
+    pause = dict(cycle_seq=1, state="idle", started_ms=31000, excluded_ms_total=20000)
+    frame = audio(
+        at=60000, blocks=150, snapshot_seq=2, pause=pause if case == "paused" else None
+    )
+    interval = frame["_observations"]["noise"]["interval"]
+    interval.update(start_ms=30000)
+    if case != "missing":
+        interval.update(successful_blocks=74 if case == "wrong_blocks" else 75)
+        if case != "partial":
+            interval.update(level_sum_dba=256 * 75 if case == "bad_sum" else 3000)
+    event, _ = tracker.feed(json.dumps(frame), START + timedelta(seconds=60))
+    assert ("invalid_reason" in event) == (
+        case in {"partial", "wrong_blocks", "bad_sum"}
+    ), event
+    assert check.report()["intervals"]["before"] == 0
+    assert check.report()["status"] == "incomplete"
 
 
 def test_coalesced_audio_updates_are_not_lost_uart_measurements():

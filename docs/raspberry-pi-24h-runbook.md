@@ -812,6 +812,45 @@ legitimately retain coverage WARN. Review the selected debug firmware's v2
 and driver-success telemetry before using hardware results for acceptance.
 
 
+## Urban sound check
+
+Use the full `urban.example.toml` profile in both cases. Production checks
+fresh microphone readings, blocks, gaps and 300 s active windows by default.
+For a controlled signal, verify that the debug firmware reports
+[`noise.interval` block counts and levels](sensor-log-patterns.md#noise-evidence).
+Place the assembled units at repeatable distances and orientations. First
+compare a known good unit with its microphone opening clear and covered.
+Record speaker level and placement. Choose a minimum rise that separates
+the cases across all positions. There is no default acoustic threshold.
+
+Add `--sound-rise-db "$RISE_DB"` to the production `run` or `batch` command,
+with `RISE_DB` set to the chosen positive value. Check the batch with
+`--dry-run` first. The live command schedules a new start six minutes ahead
+unless you supply `--sound-start` with a date, time and time zone. Leave
+at least four minutes before the start and eight minutes from the start
+to the end of capture. Allow extra time for USB discovery and startup.
+
+1. Keep the environment quiet for four minutes before the printed UTC start.
+2. Play one steady external sound for the whole group from the printed
+   start through the stop time (four minutes). The tester does not control
+   the speaker. Record actual playback and repeat if timing was missed.
+3. Keep the next four minutes quiet. Inspect `measurement_coverage.sound`
+   for every Urban. Repeat a slot with a fresh cue and the same threshold.
+
+The tester aligns device intervals to the first UART observation of the boot.
+It drops intervals crossing phase edges, including a three-second margin,
+UART timing discrepancies over three seconds, gaps in snapshot sequence,
+SDS exclusions and intervals shorter than 30 s or below one block per second.
+Each phase needs at least three eligible interval means. Missing evidence
+gives `SOUND_INCOMPLETE` (RETEST) on an otherwise clean capture.
+
+The median during playback must exceed both background medians by at least
+the chosen rise. The backgrounds must differ by less than that rise.
+A weak response or changed background gives `SOUND_RESPONSE_UNCONFIRMED`
+(HOLD). Check the source, background and opening before repeating. The test
+cannot identify the source of a coincident sound or certify absolute accuracy.
+Other production checks still apply.
+
 ## Limited activity checks
 
 For an explicitly reduced sensor check select `configs/urban-activity.example.toml`

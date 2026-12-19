@@ -19,6 +19,7 @@ from altruist_tester.rules.defaults import (
 from altruist_tester.rules.presence import canonical_sensor_name
 from altruist_tester.rules.uploads import MapCheck, UploadChannelConfig, UploadMode
 from altruist_tester.sensor_contract import METRICS, SETTINGS, validate_settings
+from altruist_tester.sound import SoundCheck
 
 BATCH_DEVICE_MODELS = frozenset({"urban", "insight"})
 
@@ -56,6 +57,7 @@ class BatchConfig:
     devices: tuple[BatchDeviceConfig, ...] = ()
     mode: str | None = None
     previous_batch: Path | None = None
+    sound: SoundCheck | None = None
 
 
 @dataclass(frozen=True, slots=True)

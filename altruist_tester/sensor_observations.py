@@ -20,6 +20,7 @@ from altruist_tester.sensor_contract import (
     metric_channel,
     parse_contract,
 )
+from altruist_tester.sound import SoundCheck
 
 MARKER = '"_observations"'
 parse_sensor_observation = parse_contract
@@ -110,6 +111,7 @@ class SensorObservationTracker:
     expected_settings: dict | None = None
     profile_rules: dict = field(default_factory=dict)
     activity_only: tuple[str, ...] = ()
+    sound: SoundCheck | None = None
     _probe_baselines: dict[str, int] = field(default_factory=dict)
     _gas: GasProbeEvidence = field(default_factory=GasProbeEvidence)
     profile_error: dict | None = None
@@ -161,6 +163,9 @@ class SensorObservationTracker:
             self._snapshots.clear()
             self._probe_baselines.clear()
             self._gas = GasProbeEvidence()
+            if self.sound:
+                for values in self.sound.levels.values():
+                    values.clear()
         self._boot = boot
         self._origins.setdefault(
             boot, received - timedelta(milliseconds=snapshot["time_ms"])
@@ -266,6 +271,10 @@ class SensorObservationTracker:
             if delta > visible:
                 self.coverage["failure_tail_eviction"] += delta - visible
             if "noise" in snapshot:
+                if self.sound and not self.issues["reboot"]:
+                    self.sound.observe(
+                        snapshot, previous, self._origins[boot], received
+                    )
                 if missed:
                     self.coverage["noise_interval_loss"] += 1
                 completed = (
@@ -583,6 +592,16 @@ def validate_transition(previous: dict, current: dict) -> None:
     a, b = old["window_current"], new["window_current"]
     require(b["seq"] >= a["seq"], "noise_window_regression")
     success_delta = new["successful_blocks_total"] - old["successful_blocks_total"]
+    if "successful_blocks" in new["interval"]:
+        blocks = new["interval"]["successful_blocks"]
+        require(
+            blocks <= success_delta
+            and (
+                current["snapshot_seq"] > previous["snapshot_seq"] + 1
+                or blocks == success_delta
+            ),
+            "noise_interval_blocks_conflict",
+        )
     if a["seq"] == b["seq"]:
         require(
             b["successful_blocks"] - a["successful_blocks"] == success_delta,

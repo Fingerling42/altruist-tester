@@ -67,6 +67,8 @@ mode = "optional" # required | optional | disabled
 [observations]
 # Full ICS43434 measurements. Reported blocks and 300 s active windows
 # are independent of the number of paired UART dBA snapshots.
+# Production checks activity by default. For a common external sound add
+# --sound-rise-db DB to run or batch using the stand's measured threshold.
 firmware_source = "Altruist debug UART v2"
 settings_rule = "BME/SCD max(300000,send); SDS max(30000,SDS); noise fetch=100"
 
