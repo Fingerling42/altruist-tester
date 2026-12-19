@@ -50,6 +50,16 @@ def verified_csv_sensor(line: str) -> str | None:
 def parse_sd_diagnostic(line: str) -> dict[str, str | int] | None:
     """Extract SD logger operations without copying CSV paths or values."""
 
+    if "[SD][DEV]" in line:
+        match = re.fullmatch(
+            r"\[[0-9]{1,10}\] \[INFO\] \[SD\]\[DEV\] "
+            r"csv write fails \(\+\): ([1-9][0-9]{0,9})",
+            line,
+        )
+        if match and int(match[1]) < 2**32:
+            return {"action": "csv_failure_delta", "count": int(match[1])}
+        return None
+
     if "[sd_diskio.cpp:" in line:
         if match := re.fullmatch(
             r"\[ {0,5}[0-9]+\]\[W\]\[sd_diskio\.cpp:[0-9]+\] sdCommand\(\): "

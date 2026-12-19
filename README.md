@@ -1016,7 +1016,10 @@ startup deadline for sensor data; HEALTH/BUILD/BOOT startup checks remain.
 Device and batch reports show [SD UART diagnostics](docs/sensor-log-patterns.md#sd-uart-diagnostics)
 when present. They distinguish mount attempts, reported CSV writes, immediate
 readback by sensor and low-level command warnings. A later successful readback
-cannot clear an SD failure. Check persistence after a power cycle separately.
+cannot clear an SD failure. A positive firmware write-failure delta can put
+the unit on HOLD even when the individual error line was missed. On Insight,
+check local BME680 and SCD4x readback separately from imported Urban rows.
+Check persistence after a power cycle separately.
 
 Cadence and flatline retain measurement time and provenance.
 `summary.sensor_observations.acceptance` and the UART report section retain

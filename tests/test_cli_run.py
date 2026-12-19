@@ -991,6 +991,7 @@ def test_sd_diagnostics_preserve_failure_after_remount(
         "remount_attempts": 1,
         "csv_writes": 3 if later_write else 2,
         "csv_verified": {},
+        "reported_write_failures": 0,
         "errors": 2,
         "last_error_reason": "mount_failed",
         "last_error_line": 5,
@@ -1048,6 +1049,32 @@ def test_sd_readback_verified_events_are_evidence_only(tmp_path, fault):
     assert len(report.findings) == int(fault is not None)
     if fault == "mismatch":
         assert stats.sd_diagnostics["last_error_reason"] == "csv_readback_failed"
+
+
+def test_sd_failure_delta_preserves_separate_sensor_evidence(tmp_path):
+    from altruist_tester.artifacts import _sd_lines
+    from altruist_tester.serial_logger import capture_raw_serial
+    from tests.test_serial_logger import FakeClock, FakeSerial, _create_artifacts
+
+    clock = FakeClock()
+    lines = [
+        b"[64175] [INFO] [SD][DEV] csv write fails (+): 1\n",
+        b"[SUBSYSTEM] error subsystem=sd reason=csv_reopen_failed sensor=SCD4x\n",
+        b"[124183] [INFO] [SD][DEV] csv write fails (+): 2\n",
+        b"[SUBSYSTEM] event subsystem=sd reason=csv_verified sensor=altruist_urban\n",
+        b"[SUBSYSTEM] event subsystem=sd reason=csv_verified sensor=SCD4x\n",
+    ]
+    artifacts = _create_artifacts(tmp_path)
+    stats = capture_raw_serial(FakeSerial(lines, clock), artifacts, 5, clock=clock)
+    sd = stats.sd_diagnostics
+    assert sd["reported_write_failures"] == 3 and sd["errors"] == 1
+    report = list(_sd_lines(sd, "insight"))
+    assert "SD local CSV readback unconfirmed: BME680" in report
+    assert any("failure deltas total: 3" in text for text in report)
+    assert not list(_sd_lines({}, "urban"))
+    assert list(_sd_lines({}, "insight")) == [
+        "SD local CSV readback unconfirmed: BME680, SCD4x"
+    ]
 
 
 def test_run_rejects_foreign_metrics_as_physical_bme680(monkeypatch, tmp_path):

@@ -651,7 +651,10 @@ and UART gaps before concluding that logging stopped. Late attachment can
 miss a successful mount. Keep the entire run for investigation.
 
 For a supplied card, check `SD CSV readback verified` by sensor, especially
-SCD4x and BME680. A system row alone does not confirm their files. The check
+SCD4x and BME680. A system or imported Urban row alone does not confirm
+their files. If `SD_WRITE_FAILURE_REPORTED` appears, check the write-failure
+deltas against individual errors and the previous logging interval. They
+may describe the same failures. Keep the unit on hold until checked. The check
 reopens the file on the device and compares the new bytes with the intended
 row. An unconfirmed write requires a separate file check. After a safe
 shutdown, inspect a new timestamp and values from this run on the supplied

@@ -226,6 +226,20 @@ def test_deferred_first_voc_estimate_does_not_hide_device_failures(case):
     assert details["verdict"] == "FAIL"
 
 
+def test_sd_write_counter_alone_holds_without_hiding_subsystem_failure():
+    details = capture()
+    details["sd_diagnostics"] = {"reported_write_failures": 1}
+    action = assess_capture("quick", "urban", MAC, details)
+    assert (action["decision"], action["reason"]) == (
+        "HOLD",
+        "SD_WRITE_FAILURE_REPORTED",
+    )
+    for reason in ("CSV_HEADER_READ_FAILED", "CSV_REOPEN_FAILED"):
+        details = capture(("fail", "subsystem_health", f"SUBSYSTEM_SD_{reason}_FAIL"))
+        details["sd_diagnostics"] = {"reported_write_failures": 1}
+        assert assess_capture("quick", "urban", MAC, details)["decision"] == "FAIL"
+
+
 def test_sd_command_warning_needs_review_even_after_csv_write():
     details = capture()
     details["sd_diagnostics"] = {"command_errors": 1, "csv_writes": 1}

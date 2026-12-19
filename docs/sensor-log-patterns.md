@@ -506,13 +506,22 @@ letters, digits, underscores or hyphens. The firmware reopened the file and
 matched the newly appended bytes. The event increments the corresponding
 `sd_diagnostics.csv_verified` counter, without adding a warning, a measurement
 or a second write. An error with `reason=csv_readback_failed` retains the SD
-failure even if later rows match. Malformed confirmations give no credit.
+failure even if later rows match. The same applies to `csv_reopen_failed`
+and `csv_header_read_failed` before an append. Malformed confirmations give
+no credit.
+
+An exact line such as `[64175] [INFO] [SD][DEV] csv write fails (+): 2`
+adds the positive unsigned 32-bit delta to `sd_diagnostics.reported_write_failures`.
+This periodic counter can overlap individual errors and its first interval
+can include time before capture. Never add it to `errors`. A positive delta
+alone triggers `HOLD / SD_WRITE_FAILURE_REPORTED` in acceptance modes.
+It adds no write event, technical failure or sensor sample.
 
 `summary.json` and `batch_summary.json` (per device) include `sd_diagnostics`.
 An empty object means no matching evidence. After an SD subsystem error,
 `csv_after_last_error` indicates whether a CSV write was reported later in
 the same capture, in UART order. A mount alone does not qualify. These
-diagnostics cannot establish continuous availability or change a verdict.
+diagnostics cannot establish continuous availability.
 
 ### BME680 gas measurements
 

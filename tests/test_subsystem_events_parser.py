@@ -27,6 +27,18 @@ def test_sd_command_handles_right_aligned_arduino_uptime():
         )
 
 
+def test_sd_failure_delta_requires_exact_positive_uint32():
+    prefix = "[64175] [INFO] [SD][DEV] csv write fails (+): "
+    for bad in ("0", "-1", "1.5", " 2", "2 trailing", "4294967296"):
+        assert parse_sd_diagnostic(prefix + bad) is None
+    for tag in ("csv writes", "sd lock busy"):
+        assert parse_sd_diagnostic(prefix.replace("csv write fails", tag) + "3") is None
+    assert parse_sd_diagnostic(prefix + "4294967295") == {
+        "action": "csv_failure_delta",
+        "count": 4294967295,
+    }
+
+
 def test_parse_subsystem_error_event():
     event = parse_subsystem_event(
         "[SUBSYSTEM] error subsystem=sd reason=open_append_failed "

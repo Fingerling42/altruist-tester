@@ -218,7 +218,15 @@ def assess_capture(
         return decision(
             mode, "HOLD", first["code"], "Review the failed check and its prerequisites"
         )
-    if details.get("sd_diagnostics", {}).get("command_errors"):
+    sd = details.get("sd_diagnostics", {})
+    if sd.get("reported_write_failures"):
+        return decision(
+            mode,
+            "HOLD",
+            "SD_WRITE_FAILURE_REPORTED",
+            "Check SD write failure counters and verify the affected files",
+        )
+    if sd.get("command_errors"):
         return decision(
             mode, "HOLD", "SD_COMMAND_ERROR", "Check card and verify file contents"
         )

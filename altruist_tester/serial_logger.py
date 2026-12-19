@@ -192,6 +192,7 @@ class SDDiagnostics:
     first_command_error_line: int | None = None
     csv_writes: int = 0
     csv_verified: dict[str, int] = field(default_factory=dict)
+    reported_write_failures: int = 0
     errors: int = 0
     last_error_reason: str | None = None
     last_error_line: int | None = None
@@ -203,6 +204,7 @@ class SDDiagnostics:
             or self.remount_attempts
             or self.csv_writes
             or self.csv_verified
+            or self.reported_write_failures
             or self.errors
             or self.command_errors
         ):
@@ -789,6 +791,8 @@ def capture_raw_serial(
                 if sd_event["action"] == "csv_write":
                     sd.csv_writes += 1
                     sd.last_csv_line = lines_read
+                elif sd_event["action"] == "csv_failure_delta":
+                    sd.reported_write_failures += sd_event["count"]
                 elif sd_event["action"] == "mount":
                     sd.mounts += 1
                 elif sd_event["action"] == "remount":

@@ -187,7 +187,12 @@ def _gas_lines(gas: dict | None) -> Iterator[str]:
         )
 
 
-def _sd_lines(sd: object) -> Iterator[str]:
+def _sd_lines(sd: object, model: object) -> Iterator[str]:
+    if model == "insight":
+        verified = sd.get("csv_verified", {}) if isinstance(sd, dict) else {}
+        missing = [name for name in ("BME680", "SCD4x") if not verified.get(name)]
+        if missing:
+            yield "SD local CSV readback unconfirmed: " + ", ".join(missing)
     if not isinstance(sd, dict) or not sd:
         return
     yield (
@@ -202,6 +207,8 @@ def _sd_lines(sd: object) -> Iterator[str]:
         yield f"SD CSV readback verified: {counts}"
     elif sd.get("csv_writes"):
         yield "SD CSV readback unconfirmed"
+    if count := sd.get("reported_write_failures"):
+        yield f"SD CSV failure deltas total: {count} (may overlap subsystem errors)"
     if sd.get("first_command_error_line"):
         yield (
             f"SD command warnings (CRC/token): {sd.get('command_errors')}, "
@@ -475,7 +482,12 @@ def _append_final_report_details(lines: list[str], details: dict[str, Any]) -> N
                 f"{subsystem_health.get('warning_count')} warnings)",
             ]
         )
-    lines.extend(f"- {line}" for line in _sd_lines(details.get("sd_diagnostics")))
+    lines.extend(
+        f"- {line}"
+        for line in _sd_lines(
+            details.get("sd_diagnostics"), details.get("device_model")
+        )
+    )
     if isinstance(payload_observations, dict):
         by_channel = payload_observations.get("payload_observations_by_channel")
         channels = (
@@ -931,7 +943,10 @@ def _append_batch_report_device_details(
         f"  {line}" for line in _measurement_lines(device.get("measurement_coverage"))
     )
     lines.extend(f"  {line}" for line in _gas_lines(device.get("gas_probe")))
-    lines.extend(f"  {line}" for line in _sd_lines(device.get("sd_diagnostics")))
+    lines.extend(
+        f"  {line}"
+        for line in _sd_lines(device.get("sd_diagnostics"), device.get("model"))
+    )
     failed_checks = device.get("failed_checks")
     if isinstance(failed_checks, list) and failed_checks:
         checks = ", ".join(str(check) for check in failed_checks)
