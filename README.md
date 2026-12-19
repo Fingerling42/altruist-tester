@@ -209,7 +209,11 @@ result is the earliest recorded per expected MAC within each model and
 mode. All expected MACs in readable records enter the denominator, including
 conflicts and incomplete attempts. A repeat with a missing original cannot
 count as first PASS. The BUILD breakdown counts attempts by last reported
-firmware commit, including unknown builds. Planned slot minutes sum requested
+firmware commit, including unknown builds. USB groups count distinct expected
+MACs and attempt outcomes for each recorded Linux `/dev/serial/by-path` name.
+Use one stand with a fixed hub layout per archive. Missing paths are counted
+separately. A tty name or device serial cannot identify a socket.
+Planned slot minutes sum requested
 windows across devices, including interrupted attempts. They do not measure
 elapsed time. These counts describe the selected records only. They cannot
 establish shipment, return or hardware defect rates.

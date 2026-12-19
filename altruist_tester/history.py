@@ -66,8 +66,15 @@ def _attempt(summary: dict, device: dict, path: Path) -> dict:
         )
     ):
         raise ValueError("invalid acceptance decision")
+    path_id = identity.get("by_path")
+    port = (
+        re.fullmatch(r"/dev/serial/by-path/([A-Za-z0-9_:.-]+)", path_id)
+        if isinstance(path_id, str)
+        else None
+    )
     return dict(
         path=path,
+        usb_path=port[1] if port else None,
         batch_id=summary.get("batch_id"),
         commit=build_commit(device),
         started=summary["started_at"],
@@ -152,11 +159,13 @@ def quality_lines(attempts: list[dict]) -> Iterator[str]:
         previous = {}
         repeats = []
         builds = defaultdict(list)
+        ports = defaultdict(list)
         for row in rows:
             mac = row["expected"]
             result = "CONFLICT" if row["conflict"] else row["decision"]
             first.setdefault(mac, "UNKNOWN" if row["previous"] else result)
             builds[row["commit"]].append(result)
+            ports[row["usb_path"]].append((mac, result))
             key = row["slot"], mac, row["duration"]
             if row["previous"]:
                 prior = previous.get((row["previous"], key), "UNKNOWN")
@@ -176,5 +185,14 @@ def quality_lines(attempts: list[dict]) -> Iterator[str]:
         )
         for commit, outcomes in sorted(builds.items()):
             yield f"  BUILD {commit}: {_counts(outcomes)}"
+        unknown = ports.pop(None, [])
+        for port, observations in sorted(ports.items()):
+            macs = {mac for mac, _ in observations}
+            yield (
+                f"  USB {port} (expected MACs={len(macs)}): "
+                f"{_counts(result for _, result in observations)}"
+            )
+        if unknown:
+            yield f"  USB path unknown={len(unknown)}"
         if repeats:
             yield f"  linked repeats: {_counts(repeats)}"

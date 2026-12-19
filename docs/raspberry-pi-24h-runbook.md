@@ -205,7 +205,12 @@ Compare linked repeats with their original results. Only explicit links to
 an earlier matching batch ID, slot, MAC, duration, mode and model establish
 the previous outcome. A repeat outside this archive starts from UNKNOWN.
 An independent later run does not establish a retry link. Check per-unit
-reports for firmware, profile and port changes.
+reports for firmware and profile changes. Match the `USB=` path in a unit's
+history to the group totals for that stand. Keep the computer, hub location
+and wiring fixed during this comparison. If several MACs show RETEST on one
+path, check a known good device and cable there, then change one factor at
+a time. Compare the reasons before attributing a fault to a port. A missing
+path gives no evidence about the socket.
 
 ## Checking network results
 

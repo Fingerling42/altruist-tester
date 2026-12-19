@@ -195,3 +195,27 @@ def test_missing_original_is_not_a_first_pass_or_a_proven_retest(tmp_path):
     assert "INCOMPLETE=1, UNKNOWN=1" in result.output
     assert "linked repeats: UNKNOWN->PASS=1" in result.output
     assert "production insight | expected MACs=1 | first PASS=1/1" in result.output
+
+
+def test_history_groups_stand_paths_across_units_but_not_tty_names(tmp_path):
+    port = "/dev/serial/by-path/pci-0000:00:14.0-usb-0:1.2:1.0"
+    save(tmp_path, "original", device_identity=dict(device_id=MAC, by_path=port))
+    p = save(tmp_path, "batch", slot="west", mac=OTHER)
+    data = json.loads(p.read_bytes())
+    device = data["devices"][0]
+    device.update(by_path=port, verdict="FAIL")
+    device["acceptance"].update(decision="RETEST", reason="SNAPSHOT_GAP")
+    p.write_text(json.dumps(data))
+    for i, bad in enumerate(("/dev/ttyACM0", port + "/bad", port + "\x1b[2J", None)):
+        save(tmp_path, f"next{i}", device_identity=dict(device_id=MAC, by_path=bad))
+
+    result = CliRunner().invoke(app, ["history", "--runs-dir", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert (
+        "USB pci-0000:00:14.0-usb-0:1.2:1.0 (expected MACs=2): PASS=1, RETEST=1"
+        in result.output
+    )
+    assert "USB path unknown=4" in result.output
+    for output in (result.output, history(tmp_path).output):
+        assert "ttyACM" not in output and "/bad" not in output and "[2J" not in output
+    assert "USB=pci-0000:00:14.0-usb-0:1.2:1.0" in history(tmp_path, OTHER).output

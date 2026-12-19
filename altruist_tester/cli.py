@@ -1704,7 +1704,8 @@ def history(
         line = (
             f"{row['started']} {row['mode']} {row['duration']}s {row['model']} "
             f"{row['slot']} {row['decision']} [{row['reason']}] "
-            f"technical={row['verdict']} BUILD={row['commit']}"
+            f"technical={row['verdict']} BUILD={row['commit']} "
+            f"USB={row['usb_path'] or 'unknown'}"
         )
         if row["conflict"]:
             line += (
