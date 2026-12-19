@@ -17,6 +17,7 @@ from altruist_tester.sound import SoundCheck
 from altruist_tester.uploads import UploadStats
 from tests.cli_helpers import (
     patch_batch_worker_processes,
+    plain_output,
     worker_arg,
 )
 
@@ -779,7 +780,8 @@ config = "{profile}"
         (now + timedelta(minutes=85)).isoformat(),
     ):
         bad = CliRunner().invoke(app, [*args, "--sound-start", start, "--dry-run"])
-        assert bad.exit_code == 2 and "--sound-start" in bad.output
+        assert bad.exit_code == 2
+        assert "--sound-start" in plain_output(bad)
     assert not started
     result = CliRunner().invoke(app, args)
     assert result.exit_code == 2, result.output
