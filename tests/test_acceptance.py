@@ -504,6 +504,40 @@ def test_mode_from_generator_to_batch_worker_and_report(monkeypatch, tmp_path):
     )
 
 
+@pytest.mark.parametrize("case", ["missing", "unknown_revision", "conflict"])
+def test_batch_blocks_inconsistent_worker_pass(tmp_path, monkeypatch, case):
+    cfg = tmp_path / "batch.toml"
+    output = tmp_path / "runs"
+    cfg.write_text(f"""[batch]
+mode = "quick"
+output_dir = "{output}"
+[[devices]]
+slot = "left"
+port = "/dev/left"
+expected_mac = "{MAC}"
+model = "urban"
+config = "{PROFILE}"
+""")
+    details = capture()
+    details["status"] = "completed"
+    details["device_identity"]["device_id"] = MAC
+    if case != "missing":
+        details["acceptance"] = assess_capture("quick", "urban", MAC, details)
+    if case == "unknown_revision":
+        del details["firmware_build"]
+    if case == "conflict":
+        details["device_identity"]["conflicts"] = [{"source": "usb", "device_id": MAC}]
+    patch_batch_worker_processes(monkeypatch, summaries_by_port={"/dev/left": details})
+    result = CliRunner().invoke(app, ["batch", "--config", str(cfg)])
+    batch = next(output.iterdir())
+    summary = json.loads((batch / "batch_summary.json").read_text())
+    assert result.exit_code == 2, result.output
+    action = "HOLD" if case == "conflict" else "RETEST"
+    assert summary["acceptance_counts"] == {action: 1}
+    assert summary["devices_failed"] == 1
+    assert f"- left {MAC} ERROR" in (batch / "batch_report.txt").read_text()
+
+
 def test_repeat_runs_one_fresh_slot_and_preserves_prior_report(tmp_path, monkeypatch):
     cfg = tmp_path / "pair.toml"
     output = tmp_path / "runs"

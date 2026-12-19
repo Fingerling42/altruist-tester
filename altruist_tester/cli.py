@@ -576,6 +576,15 @@ def _collect_device_result(
     else:
         try:
             summary = load_summary(summary_path)
+            if worker_result.get("returncode") == 0 and (
+                summary.get("status"),
+                summary.get("verdict"),
+            ) not in (
+                ("completed", "PASS_CANDIDATE"),
+                ("completed", "WARN"),
+                ("failed", "FAIL"),
+            ):
+                summary_error = "Incomplete worker summary: check status and verdict"
         except (OSError, ValueError) as exc:
             summary_error = f"Could not read summary.json: {exc}"
             summary_path = None
@@ -723,13 +732,14 @@ def _is_failed_device(device_result: dict[str, object]) -> bool:
 
 
 def _is_warned_device(device_result: dict[str, object]) -> bool:
-    return device_result.get("verdict") == "WARN"
+    return device_result.get("verdict") == "WARN" and not _is_failed_device(
+        device_result
+    )
 
 
 def _is_passed_device(device_result: dict[str, object]) -> bool:
     return (
         not _is_failed_device(device_result)
-        and not _is_warned_device(device_result)
         and device_result.get("verdict") == "PASS_CANDIDATE"
     )
 
@@ -1135,17 +1145,29 @@ def _write_final_batch_artifacts(
                         not _is_passed_device(device)
                         or device["worker_returncode"] != 0
                         or device["status"] != "completed"
+                        or device["firmware_commit"] == "unknown"
+                        or _device_identity_value(device, "conflicts")
                         or _device_identity_value(device, "device_id")
                         != device["expected_mac"]
                     )
                 )
             ):
-                device["acceptance"] = decision(
-                    mode,
-                    "RETEST",
-                    "INCOMPLETE_WORKER",
-                    "Check worker and repeat this slot",
-                )
+                if device["worker_returncode"] == 0 and not device.get("summary_error"):
+                    device["summary_error"] = (
+                        "Missing or inconsistent acceptance decision"
+                    )
+                    device["status"] = "failed"
+                if _device_identity_value(device, "conflicts"):
+                    device["acceptance"] = decision(
+                        mode, "HOLD", "IDENTITY_CONFLICT", "Check slot, MAC and model"
+                    )
+                else:
+                    device["acceptance"] = decision(
+                        mode,
+                        "RETEST",
+                        "INCOMPLETE_WORKER",
+                        "Check worker and repeat this slot",
+                    )
     aggregate = _batch_aggregate(device_results)
     if mode:
         aggregate["acceptance_counts"] = dict(
@@ -1346,7 +1368,11 @@ def _run_batch(config: BatchConfig) -> int:
         artifacts.batch_dir,
         slots=tuple(device.slot for device in artifacts.devices),
     )
-    if any(result["returncode"] not in (0, 1) for result in worker_results):
+    if any(
+        device["worker_returncode"] not in (0, 1)
+        or (device["worker_returncode"] == 0 and device["summary_error"])
+        for device in aggregate["devices"]
+    ):
         return 2
     return 1 if aggregate["verdict"] == "FAIL" else 0
 

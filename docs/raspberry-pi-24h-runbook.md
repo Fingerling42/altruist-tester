@@ -170,8 +170,11 @@ uv run altruist-tester batch --config pair.toml --wait-port
    the cable, power and port, then run that slot alone with the same mode,
    MAC, model and profile. Preserve both directories. Escalate recurring
    gaps across units before blaming a sensor. Keep HOLD and FAIL units
-   separate until reviewed. After an EPD BUSY timeout, visually confirm the
-   screen refreshes and shows current readings. Recovery messages alone cannot
+   separate until reviewed. If a slot shows ERROR despite a worker exit of
+   0, inspect `summary_error`, free disk space and the worker logs. Preserve
+   the incomplete run, resolve any conflicting ID and repeat the slot.
+   After an EPD BUSY timeout, visually confirm the screen refreshes
+   and shows current readings. Recovery messages alone cannot
    confirm the image. A quick check cannot clear a unit for shipment.
 5. For a single-slot repeat, substitute the previous batch directory and the
    exact slot name from its report. Keep the model, MAC, mode and duration

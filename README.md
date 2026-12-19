@@ -918,6 +918,12 @@ counters: `devices_total`, `devices_passed`, `devices_warned`, and
 `devices_failed`. A batch verdict is `FAIL` when any device fails or a worker
 cannot provide a valid summary, `WARN` when at least one device warns and none
 fail, and `PASS_CANDIDATE` only when all devices pass.
+Each slot counts once. A failed worker with a saved warning counts as failed.
+If a worker exits 0 but its summary is missing, unreadable or has no valid
+final status and verdict, the batch exits 2. This also applies to a missing
+or inconsistent acceptance decision in a mode, including a reported PASS
+with conflicting identity or unknown revision. Inspect `summary_error` and
+resolve any identity conflict before repeating the slot.
 
 `batch_report.txt` is the SSH-friendly companion report. It shows the batch
 verdict, device counters, and one compact section per slot with model, profile,

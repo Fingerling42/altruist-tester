@@ -38,6 +38,46 @@ def _write_batch_config(
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+@pytest.mark.parametrize(
+    "broken,returncode",
+    [
+        ({"status": "running"}, 0),
+        ({"status": "running", "verdict": "PASS_CANDIDATE"}, 0),
+        ({"status": "completed", "verdict": "unexpected"}, 0),
+        ({"status": "completed", "verdict": "WARN"}, 2),
+    ],
+)
+def test_incomplete_worker_fails_batch_and_counts_once(
+    monkeypatch, tmp_path, broken, returncode
+):
+    profile = tmp_path / "profile.toml"
+    profile.touch()
+    output = tmp_path / "runs"
+    cfg = tmp_path / "batch.toml"
+    _write_batch_config(
+        cfg,
+        batch={"duration": "1s", "device_config": profile, "output_dir": output},
+        devices=[
+            {"slot": "left", "port": "/dev/test1"},
+            {"slot": "right", "port": "/dev/test2"},
+        ],
+    )
+    patch_batch_worker_processes(
+        monkeypatch,
+        returncodes_by_port={"/dev/test1": returncode},
+        summaries_by_port={"/dev/test1": broken},
+    )
+    result = CliRunner().invoke(app, ["batch", "--config", str(cfg)])
+    batch = next(output.iterdir())
+    summary = json.loads((batch / "batch_summary.json").read_text())
+    assert summary["verdict"] == "FAIL"
+    assert summary["devices_passed"] == summary["devices_failed"] == 1
+    assert summary["devices_warned"] == 0
+    assert result.exit_code == 2, result.output
+    if not returncode:
+        assert "Incomplete worker summary" in (batch / "batch_report.txt").read_text()
+
+
 @pytest.mark.parametrize("preview", [True, False])
 def test_batch_rejects_colliding_slot_directories_before_creating_artifacts(
     monkeypatch, tmp_path, preview

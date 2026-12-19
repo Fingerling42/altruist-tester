@@ -877,7 +877,9 @@ def _write_batch_summary(
 
 def _batch_report_device_line(device: dict[str, Any]) -> str:
     identity = device.get("device_id") or device.get("mac") or "unknown-device"
-    verdict = device.get("verdict") or "unknown"
+    verdict = (
+        "ERROR" if device.get("summary_error") else device.get("verdict") or "unknown"
+    )
     findings_count = device.get("findings_count")
     findings_text = (
         f"{findings_count} findings" if findings_count is not None else "n/a"
