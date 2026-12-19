@@ -82,6 +82,10 @@ CADENCE = ("fail", "sensor_cadence", "SENSOR_CADENCE_BME280_TEMPERATURE_FAIL")
         ([DAMAGE, ("fail", "keyword_alerts", "PANIC")], "FAIL"),
         ([("fail", "sensor_observations", "SENSOR_OBSERVATION_REBOOT")], "FAIL"),
         ([("fail", "subsystem_health", "SUBSYSTEM_SD_MOUNT_FAILED_FAIL")], "FAIL"),
+        (
+            [("fail", "subsystem_health", "SUBSYSTEM_SD_CSV_READBACK_FAILED_FAIL")],
+            "FAIL",
+        ),
         ([CADENCE], "FAIL"),
         ([("warn", "sensor_cadence", "SENSOR_CADENCE_SCD4X_CO2_WARN")], "RETEST"),
         ([("warn", "unknown", "NEW_RULE")], "HOLD"),

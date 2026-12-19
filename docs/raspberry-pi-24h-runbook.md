@@ -582,6 +582,14 @@ original failure in place. If no write appears, check the capture duration
 and UART gaps before concluding that logging stopped. Late attachment can
 miss a successful mount. Keep the entire run for investigation.
 
+For a supplied card, check `SD CSV readback verified` by sensor, especially
+SCD4x and BME680. A system row alone does not confirm their files. The check
+reopens the file on the device and compares the new bytes with the intended
+row. An unconfirmed write requires a separate file check. After a safe
+shutdown, inspect a new timestamp and values from this run on the supplied
+card. If the check fails, keep the files intact and repeat with a known-good
+card to distinguish the card from the slot. Keep both results.
+
 ## Check measurement freshness and deduplication
 
 Compare the per-sensor UART snapshot counts in `batch_report.txt` with the

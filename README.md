@@ -964,8 +964,9 @@ keep their failure behavior. The sensor first-wait windows replace the common
 startup deadline for sensor data; HEALTH/BUILD/BOOT startup checks remain.
 
 Device and batch reports show [SD UART diagnostics](docs/sensor-log-patterns.md#sd-uart-diagnostics)
-when present. They distinguish mount attempts, reported CSV writes and
-low-level command warnings. A later write does not clear an SD failure.
+when present. They distinguish mount attempts, reported CSV writes, immediate
+readback by sensor and low-level command warnings. A later successful readback
+cannot clear an SD failure. Check persistence after a power cycle separately.
 
 Cadence and flatline retain measurement time and provenance.
 `summary.sensor_observations.acceptance` and the UART report section retain

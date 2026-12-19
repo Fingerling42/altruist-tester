@@ -25,6 +25,7 @@ from altruist_tester.parsers.subsystem_events import (
     SubsystemEvent,
     parse_sd_diagnostic,
     parse_subsystem_event,
+    verified_csv_sensor,
 )
 from altruist_tester.parsers.upload_events import (
     UploadEvent,
@@ -190,6 +191,7 @@ class SDDiagnostics:
     command_errors: int = 0
     first_command_error_line: int | None = None
     csv_writes: int = 0
+    csv_verified: dict[str, int] = field(default_factory=dict)
     errors: int = 0
     last_error_reason: str | None = None
     last_error_line: int | None = None
@@ -200,6 +202,7 @@ class SDDiagnostics:
             self.mounts
             or self.remount_attempts
             or self.csv_writes
+            or self.csv_verified
             or self.errors
             or self.command_errors
         ):
@@ -775,6 +778,8 @@ def capture_raw_serial(
                     sd.errors += 1
                     sd.last_error_line = lines_read
                     sd.last_error_reason = subsystem_event.reason
+                elif sensor := verified_csv_sensor(subsystem_event.line):
+                    sd.csv_verified[sensor] = sd.csv_verified.get(sensor, 0) + 1
 
             sd_event = parse_sd_diagnostic(decoded_line)
             if sd_event is not None:

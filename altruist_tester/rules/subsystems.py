@@ -6,6 +6,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Literal
 
+from altruist_tester.parsers.subsystem_events import verified_csv_sensor
 from altruist_tester.rules.severity import severity_for_subsystem_event
 
 SubsystemStatus = Literal["ok", "warn", "fail"]
@@ -132,6 +133,12 @@ def check_subsystem_health(
         subsystem = str(record.get("subsystem") or "")
         reason = str(record.get("reason") or "")
         if not level or not subsystem or not reason:
+            continue
+        if (level, subsystem, reason) == (
+            "event",
+            "sd",
+            "csv_verified",
+        ) and verified_csv_sensor(str(record.get("line", ""))):
             continue
         grouped.setdefault((level, subsystem, reason), []).append(record)
 

@@ -990,6 +990,7 @@ def test_sd_diagnostics_preserve_failure_after_remount(
         "mounts": 1,
         "remount_attempts": 1,
         "csv_writes": 3 if later_write else 2,
+        "csv_verified": {},
         "errors": 2,
         "last_error_reason": "mount_failed",
         "last_error_line": 5,
@@ -1018,6 +1019,35 @@ def test_sd_diagnostics_preserve_failure_after_remount(
     assert "Last SD subsystem error: mount_failed (line 5)" in report
     observed = "observed" if later_write else "not observed"
     assert f"CSV write after error: {observed}" in report
+    assert "SD CSV readback unconfirmed" in report
+
+
+@pytest.mark.parametrize("fault", [None, "malformed", "mismatch"])
+def test_sd_readback_verified_events_are_evidence_only(tmp_path, fault):
+    from altruist_tester.rules.subsystems import check_subsystem_health
+    from altruist_tester.serial_logger import capture_raw_serial
+    from tests.test_serial_logger import FakeClock, FakeSerial, _create_artifacts
+
+    clock = FakeClock()
+    verified = b"[SUBSYSTEM] event subsystem=sd reason=csv_verified sensor="
+    lines = [verified + b"SCD4x\r\n"]
+    if fault == "mismatch":
+        lines.append(
+            b"[SUBSYSTEM] error subsystem=sd reason=csv_readback_failed sensor=SCD4x\n"
+        )
+    elif fault == "malformed":
+        lines.append(verified + b"bad/path extra=1\n")
+    lines += [verified + b"SCD4x\n", verified + b"BME680\n"]
+    artifacts = _create_artifacts(tmp_path, duration_input="5s", duration_seconds=5)
+    stats = capture_raw_serial(FakeSerial(lines, clock), artifacts, 5, clock=clock)
+    assert stats.sd_diagnostics["csv_verified"] == {"SCD4x": 2, "BME680": 1}
+    assert stats.sd_diagnostics["csv_writes"] == 0
+    assert len(stats.subsystem_event_records) == len(lines)
+    report = check_subsystem_health(stats.subsystem_event_records)
+    assert report.status == {None: "ok", "malformed": "warn", "mismatch": "fail"}[fault]
+    assert len(report.findings) == int(fault is not None)
+    if fault == "mismatch":
+        assert stats.sd_diagnostics["last_error_reason"] == "csv_readback_failed"
 
 
 def test_run_rejects_foreign_metrics_as_physical_bme680(monkeypatch, tmp_path):

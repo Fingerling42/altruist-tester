@@ -186,6 +186,13 @@ def _sd_lines(sd: object) -> Iterator[str]:
         f"remount attempts={sd.get('remount_attempts')}, "
         f"CSV writes={sd.get('csv_writes')}, subsystem errors={sd.get('errors')}"
     )
+    if verified := sd.get("csv_verified"):
+        counts = ", ".join(
+            f"{name}={count}" for name, count in sorted(verified.items())
+        )
+        yield f"SD CSV readback verified: {counts}"
+    elif sd.get("csv_writes"):
+        yield "SD CSV readback unconfirmed"
     if sd.get("first_command_error_line"):
         yield (
             f"SD command warnings (CRC/token): {sd.get('command_errors')}, "

@@ -930,6 +930,7 @@ def test_batch_report_lists_all_device_findings(monkeypatch, tmp_path):
                     "mounts": 0,
                     "remount_attempts": 0,
                     "csv_writes": 2,
+                    "csv_verified": {"SCD4x": 2},
                     "errors": 0,
                     "last_csv_line": 12,
                     "last_error_line": None,
@@ -1005,6 +1006,7 @@ def test_batch_report_lists_all_device_findings(monkeypatch, tmp_path):
         in report
     )
     assert "Last SD subsystem error" not in report
+    assert "SD CSV readback verified: SCD4x=2" in report
     assert summary["devices"][0]["snapshot_counts"]["SDS"]["missed"] == 1
     assert "SDS UART snapshots: 15 received, 1 missed, first seq 2" in report
     assert "17/18 (94.4%) fresh per metric" in report

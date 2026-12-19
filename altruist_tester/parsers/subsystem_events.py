@@ -38,6 +38,15 @@ class SubsystemEvent:
         }
 
 
+def verified_csv_sensor(line: str) -> str | None:
+    match = re.fullmatch(
+        r"\[SUBSYSTEM\] event subsystem=sd reason=csv_verified "
+        r"sensor=([A-Za-z0-9_-]{1,64})",
+        line,
+    )
+    return match[1] if match else None
+
+
 def parse_sd_diagnostic(line: str) -> dict[str, str | int] | None:
     """Extract SD logger operations without copying CSV paths or values."""
 

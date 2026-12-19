@@ -498,8 +498,15 @@ For `sdCommand()` the Arduino uptime field can contain leading spaces
 its own line number and existing severity. Only these events count toward
 `sd_diagnostics.errors`. Several command warnings can precede one failure.
 CSV contents and periodic write counters provide no sensor samples or extra
-write events. The logger prints the write message before closing the file,
-so it cannot prove durable storage.
+write events. The write message alone cannot prove durable storage.
+
+The exact debug line `[SUBSYSTEM] event subsystem=sd reason=csv_verified sensor=SCD4x`
+is a positive subsystem event. The sensor identifier accepts 1–64 ASCII
+letters, digits, underscores or hyphens. The firmware reopened the file and
+matched the newly appended bytes. The event increments the corresponding
+`sd_diagnostics.csv_verified` counter, without adding a warning, a measurement
+or a second write. An error with `reason=csv_readback_failed` retains the SD
+failure even if later rows match. Malformed confirmations give no credit.
 
 `summary.json` and `batch_summary.json` (per device) include `sd_diagnostics`.
 An empty object means no matching evidence. After an SD subsystem error,
