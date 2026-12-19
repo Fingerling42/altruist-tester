@@ -72,6 +72,7 @@ def test_capture_raw_serial_writes_raw_log_without_line_events_by_default(tmp_pa
 
     assert stats.lines_read == 3
     assert stats.bytes_read == 36
+    assert stats.capture_elapsed_seconds == 1
     assert stats.first_line_elapsed_seconds == 0.25
     assert stats.last_line_elapsed_seconds == 0.75
     assert stats.max_interline_gap_seconds == 0.25
@@ -661,6 +662,7 @@ def test_capture_raw_serial_writes_dev_metrics_events(tmp_path):
         "prev_free_heap": 0,
         "last_section_id": 0,
         "last_section": "Idle/MainLoop",
+        "unix_s": None,
     }
 
 

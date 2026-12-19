@@ -6,13 +6,21 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from altruist_tester.sensor_acceptance import check_observation_cadence
-from altruist_tester.sensor_contract import METRICS
+from altruist_tester.acceptance import assess_capture, confirmed_recovery
+from altruist_tester.rules.engine import RuleEngineConfig, evaluate_rules
+from altruist_tester.samples import SensorSampleRecord, SensorSampleSeries
+from altruist_tester.sensor_acceptance import (
+    check_observation_cadence,
+    measurement_coverage,
+)
+from altruist_tester.sensor_contract import METRICS, VOC_ESTIMATES
 from altruist_tester.sensor_observations import (
     SensorObservationTracker,
     observation_findings,
 )
-from tests.helpers import uart_snapshot
+from altruist_tester.serial_logger import BuildEventsSummary, SerialLogStats
+from altruist_tester.sound import SoundCheck
+from tests.helpers import uart_settings, uart_snapshot
 
 START = datetime(2026, 11, 18, 23, 59, tzinfo=UTC)
 
@@ -32,6 +40,192 @@ def slow(sensor="BME280", *, at=1000, seq=1):
     for m in data[sensor].values():
         m["observation"].update(seq=seq, measured_ms=at)
     return data
+
+
+def gas_cycle(seq, voc="updated", calculated=1):
+    data = slow("BME680", at=1000 + (seq - 1) * 300000, seq=seq)
+    meta = data["_observations"]
+    meta["gas_reading"] = dict(status=0xB0, resistance="1", error=0, voc=voc)
+    for name in VOC_ESTIMATES:
+        item = data["BME680"][name]
+        obs = item["observation"]
+        obs.update(seq=calculated)
+        if not calculated:
+            item["value"] = None
+            obs.update(state="warming", measured_ms=None)
+        elif voc != "updated":
+            obs.update(state="waiting", measured_ms=meta["time_ms"] - 300000)
+    return data
+
+
+def test_gas_warmup_and_cached_cooling_never_count_as_calculations():
+    tracker = SensorObservationTracker(capture_started_at=START)
+    assert len(feed(tracker, gas_cycle(1, "warming", 0))) == 6
+    ready = gas_cycle(2)
+    assert len(feed(tracker, ready, 300)) == 9
+    ready["_observations"].update(snapshot_seq=3, time_ms=302000)
+    assert not feed(tracker, ready, 301)
+    cooling = gas_cycle(3, "cooling")
+    cooling["_observations"]["snapshot_seq"] = 4
+    assert len(feed(tracker, cooling, 600)) == 6
+    fresh = gas_cycle(4, calculated=2)
+    fresh["_observations"]["snapshot_seq"] = 5
+    assert len(feed(tracker, fresh, 900)) == 9
+    assert measurement_coverage(tracker.as_dict(), 900)["gas_readings"] == dict(
+        valid=4, updated=2, warming=1, cooling=1, unavailable=0, initial_wait=1
+    )
+    assert {f.metric: f.samples_count for f in cadence(tracker, 900).findings} == {
+        name: 2 if name in VOC_ESTIMATES else 4 for name in METRICS["BME680"]
+    }
+
+
+@pytest.mark.parametrize("calculations", [0, 1, 2, 3])
+def test_production_accepts_fresh_gas_during_initial_voc_wait(calculations):
+    tracker = SensorObservationTracker(capture_started_at=START)
+    series = SensorSampleSeries()
+    for i in range(1, 19):
+        updated = max(0, i - (18 - calculations))
+        phase = "updated" if updated else "warming" if i % 2 else "cooling"
+        data = gas_cycle(i, phase, updated)
+        data["_observations"]["model"] = "insight"
+        for name, base in (
+            ("temperature", 21),
+            ("pressure", 1000),
+            ("humidity", 45),
+            ("gas_resistance", 40000),
+            ("gas_baseline", 41000),
+        ):
+            data["BME680"][name]["value"] = base + i % 2
+        data["_observations"]["gas_reading"]["resistance"] = str(40000 + i % 2)
+        for sample in feed(tracker, data, i * 300):
+            series.append(
+                SensorSampleRecord(
+                    ts=(START + timedelta(seconds=i * 300)).isoformat(),
+                    **sample.as_payload(),
+                )
+            )
+    report = tracker.as_dict()
+    stats = SerialLogStats(
+        lines_read=100,
+        bytes_read=50000,
+        first_line_elapsed_seconds=1,
+        last_line_elapsed_seconds=5400,
+        max_interline_gap_seconds=60,
+        sensor_observations=report,
+        sensor_series=series,
+        dev_metrics_records=(
+            {"boot": 1, "uptime_sec": 10, "reset_reason": "power_on_reset"},
+        ),
+        build_events=BuildEventsSummary(
+            count=1, last_build={"model": "insight", "profile": "debug"}
+        ),
+    )
+    result = evaluate_rules(
+        stats,
+        RuleEngineConfig(
+            device_model="insight",
+            mode="production",
+            duration_seconds=5400,
+            expected_metrics=("temperature",),
+            reference_time=START + timedelta(seconds=5400),
+        ),
+    )
+    assert result.verdict == "PASS_CANDIDATE", result.findings
+    coverage = measurement_coverage(report, 5400)["gas_readings"]
+    assert coverage["valid"] == 18 and coverage["updated"] == calculations
+    voc = [
+        f for f in result.reports.sensor_cadence.findings if f.metric in VOC_ESTIMATES
+    ]
+    assert len(voc) == 3 and all(f.samples_count == calculations for f in voc)
+    assert cadence(tracker, 5400).status == "fail"
+
+
+def test_production_preserves_later_voc_gap_and_physical_tail():
+    tracker = SensorObservationTracker(capture_started_at=START)
+    for i in range(1, 7):
+        data = gas_cycle(
+            i, "warming" if i < 3 else "updated" if i == 3 else "cooling", int(i >= 3)
+        )
+        if i > 3:
+            for name in VOC_ESTIMATES:
+                data["BME680"][name]["observation"]["measured_ms"] = 601000
+        feed(tracker, data, (i - 1) * 300)
+    result = check_observation_cadence(
+        tracker.as_dict(), START + timedelta(seconds=1500), allow_initial_voc_wait=True
+    )
+    assert {f.metric for f in result.findings if f.status == "fail"} == VOC_ESTIMATES
+    late = check_observation_cadence(
+        tracker.as_dict(), START + timedelta(seconds=2400), allow_initial_voc_wait=True
+    )
+    assert all(f.status == "fail" for f in late.findings)
+
+
+def test_production_requires_three_distinct_fresh_physical_cycles():
+    tracker = SensorObservationTracker(capture_started_at=START)
+    first = gas_cycle(1, "warming", 0)
+    first["_observations"]["time_ms"] += 5000
+    feed(tracker, first)
+    for i in [2, 3]:
+        fresh = gas_cycle(i, "warming", 0)
+        feed(tracker, fresh, (i - 1) * 300)
+    fresh["_observations"].update(time_ms=602000, snapshot_seq=4)
+    assert not feed(tracker, fresh, 601)
+    report = tracker.as_dict()
+    assert measurement_coverage(report, 601)["gas_readings"]["valid"] == 2
+    result = check_observation_cadence(
+        report, START + timedelta(seconds=601), allow_initial_voc_wait=True
+    )
+    assert result.status != "ok"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"status": 0xA0},
+        {"status": 0x90},
+        {"status": 0x80},
+        {"status": 256},
+        {"status": True},
+        {"resistance": "0"},
+        {"resistance": 2},
+        {"resistance": 1.0},
+        {"error": 1},
+        {"error": False},
+        {"voc": "unavailable"},
+        {"voc": "warming"},
+        {"voc": []},
+    ],
+)
+def test_gas_success_requires_driver_evidence(bad):
+    data = gas_cycle(1)
+    data["_observations"]["gas_reading"].update(bad)
+    event, samples = SensorObservationTracker().feed(json.dumps(data), START)
+    assert event.get("invalid_reason") and not samples
+
+
+@pytest.mark.parametrize(
+    "case", ["missing", "resistance_seq", "voc_seq", "cached", "same_cycle"]
+)
+def test_gas_identity_conflict_rejects_entire_snapshot(case):
+    tracker = SensorObservationTracker(capture_started_at=START)
+    feed(tracker, gas_cycle(1))
+    data = gas_cycle(2, calculated=2)
+    meta = data["_observations"]
+    if case == "missing":
+        del meta["gas_reading"]
+    elif case == "resistance_seq":
+        data["BME680"]["gas_resistance"]["observation"]["seq"] = 1
+    elif case == "voc_seq":
+        data["BME680"]["voc_ppb"]["observation"]["seq"] = 1
+    elif case == "cached":
+        data = gas_cycle(2, calculated=1)
+    else:
+        data = gas_cycle(1)
+        data["_observations"].update(snapshot_seq=2, time_ms=2000)
+        data["_observations"]["gas_reading"]["status"] = 0x31
+    event, samples = tracker.feed(json.dumps(data), START + timedelta(seconds=300))
+    assert event.get("invalid_reason") and not samples
+    assert measurement_coverage(tracker.as_dict(), 900)["gas_readings"]["updated"] == 1
 
 
 def results(tracker, seconds=0):
@@ -233,6 +427,198 @@ def test_start_attribution_uncertain_does_not_claim_zero_errors():
     feed(tracker, data, 20)
     assert ("SENSOR_ERROR_COVERAGE", "warn") in codes(tracker)
     assert not any(f["code"] == "SENSOR_ERROR_BUDGET" for f in results(tracker))
+    assert "recovery" not in measurement_coverage(tracker.as_dict(), 900)
+
+
+def recovered_reading(data, elapsed_ms=300000, step=1):
+    data = copy.deepcopy(data)
+    meta = data["_observations"]
+    meta["snapshot_seq"] += 1
+    meta["cycle_seq"] += step
+    meta["time_ms"] += elapsed_ms
+    channel = meta["channels"]["main"]
+    channel["cycles_total"] += step
+    channel["ok_total"] += step
+    channel["last_ok_ms"] = meta["time_ms"]
+    for metric in data["BME280"].values():
+        metric["observation"]["seq"] += step
+        metric["observation"]["measured_ms"] = meta["time_ms"]
+    return data
+
+
+@pytest.mark.parametrize(
+    "gap,step,streak", [(300000, 1, 3), (360000, 1, 0), (300000, 2, 0)]
+)
+def test_recovery_requires_consecutive_fresh_timely_channel_readings(gap, step, streak):
+    tracker = SensorObservationTracker(capture_started_at=START)
+    initial = slow()
+    feed(tracker, initial)
+    data = fail_cycle(initial, at=301000)
+    feed(tracker, data, 301)
+    feed(tracker, data, 301)
+    data = recovered_reading(data)
+    feed(tracker, data, 601)
+    data = recovered_reading(data, gap, step)
+    feed(tracker, data, 601 + gap / 1000)
+    assert measurement_coverage(tracker.as_dict(), 5400)["recovery"] == {
+        "BME280.main": {
+            "last_failed_ms": 301000,
+            "recovered_ms": 302000,
+            "reasons": ["read_failed"],
+            "failed": 1,
+            "missing_reasons": 0,
+            "timely_streak": streak,
+        }
+    }
+    assert ("SENSOR_READ_RECOVERED", "warn") in codes(tracker)
+    failed = fail_cycle(data, at=1201000, recover=False)
+    failed["_observations"]["failures"]["recent"][-1]["reason"] = "timeout"
+    feed(tracker, failed, 1200)
+    evidence = measurement_coverage(tracker.as_dict(), 5400)["recovery"]["BME280.main"]
+    assert evidence["reasons"] == ["read_failed", "timeout"]
+    assert evidence["timely_streak"] == 0 and evidence["recovered_ms"] is None
+    assert ("SENSOR_READ_UNRECOVERED", "fail") in codes(tracker)
+    assert ("SENSOR_ERROR_BUDGET", "fail") in codes(tracker)
+
+
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("one", "SENSOR_RECOVERY_RETEST"),
+        ("early", "SENSOR_RECOVERY_REVIEW"),
+        ("other_sensor", "SENSOR_RECOVERY_REVIEW"),
+        ("independent_gap", "SENSOR_RECOVERY_REVIEW"),
+        ("two", "SENSOR_ERROR_BUDGET"),
+        ("late", "SENSOR_RECOVERY_REVIEW"),
+        ("other_warn", "SENSOR_RECOVERY_REVIEW"),
+        ("other_fail", "PANIC"),
+        ("no_power", "POWER_ON_UNCONFIRMED"),
+        ("end", "SENSOR_METRIC_UNRECOVERED"),
+    ],
+)
+def test_one_failed_acquisition_in_production(case, expected):
+    tracker = SensorObservationTracker(capture_started_at=START)
+    initial = slow()
+    feed(tracker, initial)
+    data = fail_cycle(initial, at=301000, recover=False)
+    feed(tracker, data, 301)
+    cycles = {"end": 0, "early": 2}.get(case, 6)
+    for i in range(cycles):
+        gap = (
+            360000
+            if (case == "late" and i == 5) or (case == "independent_gap" and i == 1)
+            else 300000
+        )
+        if i == 0:
+            failures = data["_observations"]["failures"]
+            data = slow(at=601000, seq=2)
+            meta = data["_observations"]
+            meta.update(
+                snapshot_seq=3,
+                cycle_seq=3,
+                failures=failures,
+            )
+            meta["channels"]["main"].update(
+                cycles_total=3,
+                failed_total=1,
+                last_failed_ms=301000,
+                last_recovered_ms=601000,
+            )
+        else:
+            data = recovered_reading(data, gap)
+        feed(tracker, data, data["_observations"]["time_ms"] / 1000)
+    if case == "two":
+        data = fail_cycle(data, at=2401000)
+        feed(tracker, data, 2402)
+    if case == "other_sensor":
+        sds = slow("SDS", at=2101000)
+        feed(tracker, sds, 2101)
+        feed(tracker, fail_cycle(sds, at=2102000), 2103)
+    elapsed = data["_observations"]["time_ms"] / 1000
+    mac = initial["_observations"]["device_id"]
+    report = tracker.as_dict()
+    timing = cadence(tracker, elapsed).as_dict()
+    findings = results(tracker, elapsed)
+    for row in timing["findings"]:
+        if row["status"] == "warn":
+            findings.append(
+                dict(
+                    rule="sensor_cadence",
+                    severity="warn",
+                    code=f"SENSOR_CADENCE_{row['sensor'].upper()}_{row['metric'].upper()}_WARN",
+                )
+            )
+    if case == "other_fail":
+        findings.append(dict(rule="keyword_alerts", severity="fail", code="PANIC"))
+    elif case == "other_warn":
+        findings.append(
+            dict(rule="upload_health", severity="warn", code="LEGACY_ATTEMPT_MISSING")
+        )
+    details = dict(
+        findings=findings,
+        verdict="WARN"
+        if not any(f["severity"] == "fail" for f in findings)
+        else "FAIL",
+        device_identity=dict(usb_device_id=mac, serial_log_device_ids=[mac]),
+        firmware_build=dict(
+            last_build_event=dict(
+                model="urban", channel="testing", profile="debug", commit="1234567"
+            )
+        ),
+        sensor_observations=report,
+        sensor_cadence=timing,
+        measurement_coverage=measurement_coverage(report, 5400),
+        startup=dict(status="reset" if case == "no_power" else "power_on"),
+    )
+    result = assess_capture("production", "urban", mac, details)
+    assert result["reason"] == expected
+    if case == "one":
+        assert (
+            result["decision"] == "RETEST"
+            and result["sensor_incident"]["cycle_seq"] == 2
+        )
+        assert len([f for f in findings if f["rule"] == "sensor_cadence"]) == 3
+        assert assess_capture("quick", "urban", mac, details)["reason"] != expected
+
+
+@pytest.mark.parametrize("fresh_count", [2, 3])
+def test_gas_recovery_counts_physical_cycles_while_voc_is_warming(fresh_count):
+    tracker = SensorObservationTracker(capture_started_at=START)
+    first = gas_cycle(1, "warming", 0)
+    feed(tracker, first)
+    failed = fail_cycle(first, at=301000, recover=False)
+    failed["_observations"]["gas_reading"].update(
+        status=0, resistance="0", error=-1, voc="unavailable"
+    )
+    feed(tracker, failed, 300)
+    assert ("SENSOR_READ_UNRECOVERED", "fail") in codes(tracker, 300)
+    for i in range(3, 3 + fresh_count):
+        fresh = gas_cycle(i, "warming", 0)
+        meta = fresh["_observations"]
+        meta["failures"] = failed["_observations"]["failures"]
+        for channel in meta["channels"].values():
+            channel.update(
+                ok_total=i - 1,
+                failed_total=1,
+                last_failed_ms=301000,
+                last_recovered_ms=601000,
+            )
+        for name, row in fresh["BME680"].items():
+            if name not in VOC_ESTIMATES:
+                row["observation"]["seq"] -= 1
+        feed(tracker, fresh, (i - 1) * 300)
+    elapsed = (1 + fresh_count) * 300
+    coverage = measurement_coverage(tracker.as_dict(), elapsed)
+    assert coverage["gas_readings"]["valid"] == 1 + fresh_count
+    assert coverage["gas_readings"]["unavailable"] == 1
+    assert coverage["recovery"]["BME680.gas"]["timely_streak"] == fresh_count
+    assert ("SENSOR_READ_RECOVERED", "warn") in codes(tracker, elapsed)
+    (record,) = failed["_observations"]["failures"]["recent"]
+    incident = dict(sensor="BME680", **record)
+    assert set(coverage["recovery"]) == {"BME680.gas", "BME680.environment"}
+    assert confirmed_recovery(incident, coverage["recovery"]) == (fresh_count == 3)
+    del coverage["recovery"]["BME680.environment"]
+    assert not confirmed_recovery(incident, coverage["recovery"])
 
 
 def test_gas_and_environment_budgets_independent_and_joint_failure_not_multiplied():
@@ -241,6 +627,9 @@ def test_gas_and_environment_budgets_independent_and_joint_failure_not_multiplie
     feed(tracker, data)
     data = fail_cycle(data, at=2000, channels=["gas"])
     feed(tracker, data, 2)
+    assert set(measurement_coverage(tracker.as_dict(), 900)["recovery"]) == {
+        "BME680.gas"
+    }
     data = fail_cycle(data, at=4000, channels=["environment"])
     feed(tracker, data, 4)
     assert ("SENSOR_ERROR_BUDGET", "fail") not in codes(tracker)
@@ -336,6 +725,133 @@ def test_historical_and_incomplete_noise_windows_do_not_pass():
     assert ("SENSOR_NOISE_COVERAGE", "warn") in codes(tracker)
 
 
+def test_coverage_counts_nominal_periods_and_unseen_required_sensors():
+    tracker = SensorObservationTracker(
+        capture_started_at=START,
+        expected_settings={s: uart_settings(s) for s in ("SCD4x", "BME680")},
+        activity_only=("BME680.gas",),
+    )
+    for i in range(1, 18):
+        data = slow("BME680", at=i * 300000, seq=i)
+        feed(tracker, data, i * 300)
+        feed(tracker, data, i * 300)
+    report = tracker.as_dict()
+    before = results(tracker, 5400)
+    coverage = measurement_coverage(report, 5400)["slow"]
+    assert coverage["BME680.temperature"] == {
+        "fresh": 17,
+        "nominal": 18,
+        "percent": 94.4,
+    }
+    assert coverage["SCD4x.co2"]["percent"] == 0
+    assert "BME680.voc_ppb" not in coverage
+    assert measurement_coverage(report, 90)["slow"]["SCD4x.co2"]["percent"] is None
+    assert results(tracker, 5400) == before
+    report["issues"]["reboot"] = 1
+    assert measurement_coverage(report, 5400) == {"interrupted": True}
+
+
+@pytest.mark.parametrize(
+    "signal,after,expected",
+    [
+        (50, 40, "observed"),
+        (49, 40, "weak_response"),
+        (55, 55, "background_changed"),
+        (65, 50, "background_changed"),
+    ],
+)
+def test_controlled_sound_uses_distinct_intervals_not_send_aggregates(
+    signal, after, expected
+):
+    check = SoundCheck(START + timedelta(seconds=240), 10)
+    tracker = SensorObservationTracker(capture_started_at=START, sound=check)
+    feed(tracker, audio(at=0, blocks=0, gap=0))
+    windows = []
+    for i in range(1, 25):
+        if i % 10 == 0:
+            windows.append(
+                dict(
+                    seq=i // 10,
+                    start_ms=(i - 10) * 30000,
+                    end_ms=i * 30000,
+                    active_ms=300000,
+                    successful_blocks=750,
+                )
+            )
+        frame = audio(at=i * 30000, blocks=i * 75, snapshot_seq=i + 1, windows=windows)
+        level = 40 if i <= 8 else signal if i <= 16 else after
+        if i == 10:
+            level = 110  # One loud transient cannot qualify a quiet device.
+        frame["_observations"]["noise"]["interval"].update(
+            start_ms=(i - 1) * 30000, successful_blocks=75, level_sum_dba=75 * level
+        )
+        delay = 8 if i == 4 else 0
+        feed(tracker, frame, i * 30 + delay)
+        feed(tracker, frame, i * 30 + delay)
+    report = check.report()
+    assert report["status"] == expected
+    assert report["intervals"] == dict(before=5, during=6, after=6)
+    assert report["median_dba"] == dict(before=40, during=signal, after=after)
+    reboot = audio(at=0, blocks=0, gap=0)
+    reboot["_observations"]["boot_id"] = "c-d"
+    feed(tracker, reboot, 750)
+    assert check.report()["status"] == "incomplete"
+
+
+@pytest.mark.parametrize(
+    "case", ["missing", "paused", "partial", "wrong_blocks", "bad_sum"]
+)
+def test_unusable_sound_intervals(case):
+    check = SoundCheck(START + timedelta(seconds=240), 10)
+    tracker = SensorObservationTracker(capture_started_at=START, sound=check)
+    feed(tracker, audio(at=30000, blocks=75))
+    pause = dict(cycle_seq=1, state="idle", started_ms=31000, excluded_ms_total=20000)
+    frame = audio(
+        at=60000, blocks=150, snapshot_seq=2, pause=pause if case == "paused" else None
+    )
+    interval = frame["_observations"]["noise"]["interval"]
+    interval.update(start_ms=30000)
+    if case != "missing":
+        interval.update(successful_blocks=74 if case == "wrong_blocks" else 75)
+        if case != "partial":
+            interval.update(level_sum_dba=256 * 75 if case == "bad_sum" else 3000)
+    event, _ = tracker.feed(json.dumps(frame), START + timedelta(seconds=60))
+    assert ("invalid_reason" in event) == (
+        case in {"partial", "wrong_blocks", "bad_sum"}
+    ), event
+    assert check.report()["intervals"]["before"] == 0
+    assert check.report()["status"] == "incomplete"
+
+
+def test_coalesced_audio_updates_are_not_lost_uart_measurements():
+    tracker = SensorObservationTracker(
+        capture_started_at=START,
+        expected_settings={"ICS43434": uart_settings("ICS43434")},
+    )
+    feed(tracker, audio(at=0, blocks=0, gap=0))
+    window = dict(
+        seq=1, start_ms=0, end_ms=300000, active_ms=300000, successful_blocks=750
+    )
+    data = audio(at=300000, blocks=750, snapshot_seq=2, windows=[window])
+    assert len(feed(tracker, data, 300)) == 2
+    assert not feed(tracker, data, 300)
+    assert tracker.unobserved_updates == 0
+    assert measurement_coverage(tracker.as_dict(), 300) == {
+        "slow": {},
+        "microphone": {"blocks": 750, "failed": 0, "windows": 1, "min_rate_hz": 2.5},
+    }
+
+
+@pytest.mark.parametrize("key", ["seq", "measured_ms"])
+def test_noise_values_must_come_from_the_same_successful_block(key):
+    tracker = SensorObservationTracker()
+    data = audio(at=1000, blocks=10)
+    data["ICS43434"]["noiseAvg"]["observation"][key] -= 1
+    event, samples = tracker.feed(json.dumps(data), START)
+    assert event == {"invalid_reason": "noise_measurement_conflict"}
+    assert not samples
+
+
 @pytest.mark.parametrize(
     "tail,severity", [(59.9, None), (60, "warn"), (299.9, "warn"), (300, "fail")]
 )
@@ -401,6 +917,12 @@ def test_evicted_failure_times_fail_when_delta_proves_breach():
         data = fail_cycle(data, at=3000 + i * 2000)
     feed(tracker, data, 36)
     assert tracker.coverage["failure_tail_eviction"] == 1
+    assert (
+        measurement_coverage(tracker.as_dict(), 900)["recovery"]["BME280.main"][
+            "missing_reasons"
+        ]
+        == 1
+    )
     assert ("SENSOR_ERROR_BUDGET", "fail") in codes(tracker)
     assert ("SENSOR_ERROR_COVERAGE", "warn") in codes(tracker)
 

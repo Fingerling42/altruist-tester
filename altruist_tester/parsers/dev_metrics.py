@@ -69,6 +69,7 @@ class DevMetrics:
     prev_free_heap: int | None = None
     last_section_id: int | None = None
     last_section: str | None = None
+    unix_s: int | None = None
 
     def as_event_payload(self) -> dict[str, object]:
         """Return metrics as an event payload."""
@@ -90,6 +91,7 @@ class DevMetrics:
             "prev_free_heap": self.prev_free_heap,
             "last_section_id": self.last_section_id,
             "last_section": self.last_section,
+            "unix_s": self.unix_s,
         }
 
 
@@ -101,6 +103,7 @@ def parse_health_line(line: str) -> DevMetrics | None:
         return None
 
     extra_fields = parse_key_value_fields(match.group("extra_fields") or "")
+    unix_s = extra_fields.get("unix_s", "")
     rssi = int(match.group("rssi"))
     error_count = int(match.group("errors"))
     errors = DevMetricsErrors(
@@ -125,4 +128,5 @@ def parse_health_line(line: str) -> DevMetrics | None:
         prev_free_heap=parse_optional_int(extra_fields.get("prev_heap")),
         last_section_id=parse_optional_int(extra_fields.get("last_section_id")),
         last_section=extra_fields.get("last_section"),
+        unix_s=int(unix_s) if re.fullmatch(r"[0-9]{1,10}", unix_s) else None,
     )

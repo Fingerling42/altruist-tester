@@ -970,8 +970,12 @@ def test_documented_synthetic_fixture_roundtrip(tmp_path, capsys):
     assert SECRET not in captured.out + captured.err
 
 
-def test_cli_serial_error_never_echoes_exception(tmp_path, monkeypatch, capsys):
+def test_uart_open_preserves_default_lines_and_redacts_errors(
+    tmp_path, monkeypatch, capsys
+):
     from types import SimpleNamespace
+
+    from serial.serialutil import SerialBase
 
     monkeypatch.setattr(diag.tempfile, "gettempdir", lambda: "/not-a-test-output")
     monkeypatch.setattr(
@@ -980,10 +984,14 @@ def test_cli_serial_error_never_echoes_exception(tmp_path, monkeypatch, capsys):
         lambda: [SimpleNamespace(serial_number=ID, device="unused")],
     )
 
-    def refused(*args, **kwargs):
-        raise OSError(SECRET)
+    observed = []
 
-    monkeypatch.setattr(serial, "Serial", refused)
+    class Refused(SerialBase):
+        def open(self):
+            observed.append((self.port, self.dtr, self.rts, self.exclusive))
+            raise OSError(SECRET)
+
+    monkeypatch.setattr(serial, "Serial", Refused)
     code = diag.main(
         [
             "uart-capture",
@@ -1006,6 +1014,8 @@ def test_cli_serial_error_never_echoes_exception(tmp_path, monkeypatch, capsys):
         ]
     )
     assert code == 2
+    defaults = serial.Serial(port=None)
+    assert observed == [("unused", defaults.dtr, defaults.rts, True)]
     captured = capsys.readouterr()
     assert SECRET not in captured.out + captured.err
     assert SECRET not in "".join(path.read_text() for path in tmp_path.rglob("*.json"))

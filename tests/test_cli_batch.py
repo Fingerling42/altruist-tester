@@ -38,6 +38,73 @@ def _write_batch_config(
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+@pytest.mark.parametrize(
+    "broken,returncode",
+    [
+        ({"status": "running"}, 0),
+        ({"status": "running", "verdict": "PASS_CANDIDATE"}, 0),
+        ({"status": "completed", "verdict": "unexpected"}, 0),
+        ({"status": "completed", "verdict": "WARN"}, 2),
+    ],
+)
+def test_incomplete_worker_fails_batch_and_counts_once(
+    monkeypatch, tmp_path, broken, returncode
+):
+    profile = tmp_path / "profile.toml"
+    profile.touch()
+    output = tmp_path / "runs"
+    cfg = tmp_path / "batch.toml"
+    _write_batch_config(
+        cfg,
+        batch={"duration": "1s", "device_config": profile, "output_dir": output},
+        devices=[
+            {"slot": "left", "port": "/dev/test1"},
+            {"slot": "right", "port": "/dev/test2"},
+        ],
+    )
+    patch_batch_worker_processes(
+        monkeypatch,
+        returncodes_by_port={"/dev/test1": returncode},
+        summaries_by_port={"/dev/test1": broken},
+    )
+    result = CliRunner().invoke(app, ["batch", "--config", str(cfg)])
+    batch = next(output.iterdir())
+    summary = json.loads((batch / "batch_summary.json").read_text())
+    assert summary["verdict"] == "FAIL"
+    assert summary["devices_passed"] == summary["devices_failed"] == 1
+    assert summary["devices_warned"] == 0
+    assert result.exit_code == 2, result.output
+    if not returncode:
+        assert "Incomplete worker summary" in (batch / "batch_report.txt").read_text()
+
+
+@pytest.mark.parametrize("preview", [True, False])
+def test_batch_rejects_colliding_slot_directories_before_creating_artifacts(
+    monkeypatch, tmp_path, preview
+):
+    profile = tmp_path / "profile.toml"
+    profile.touch()
+    output = tmp_path / "runs"
+    cfg = tmp_path / "batch.toml"
+    _write_batch_config(
+        cfg,
+        batch={"duration": "1s", "device_config": profile, "output_dir": output},
+        devices=[
+            {"slot": "rack / 1", "port": "/dev/test1"},
+            {"slot": "rack-1", "port": "/dev/test2"},
+        ],
+    )
+    started = []
+    patch_batch_worker_processes(monkeypatch, started=started)
+    monkeypatch.setattr("altruist_tester.cli.list_serial_ports", lambda: [])
+    result = CliRunner().invoke(
+        app, ["batch", "--config", str(cfg)] + (["--dry-run"] if preview else [])
+    )
+    assert result.exit_code == 2, result.output
+    assert "Duplicate device slot directory" in plain_output(result)
+    assert not output.exists() and not started
+
+
 def test_batch_dry_run_prints_planned_device_runs(monkeypatch, tmp_path):
     urban_profile = tmp_path / "urban.toml"
     insight_profile = tmp_path / "insight.toml"
@@ -926,6 +993,82 @@ def test_batch_report_lists_all_device_findings(monkeypatch, tmp_path):
                 "verdict": "FAIL",
                 "device_identity": {},
                 "findings": findings,
+                "sd_diagnostics": {
+                    "mounts": 0,
+                    "remount_attempts": 0,
+                    "csv_writes": 2,
+                    "csv_verified": {"SCD4x": 2},
+                    "errors": 0,
+                    "last_csv_line": 12,
+                    "last_error_line": None,
+                    "last_error_reason": None,
+                },
+                "sensor_observations": {
+                    "snapshot_counts": {
+                        "SDS": {"first_seq": 2, "received": 15, "missed": 1}
+                    }
+                },
+                "map_sends": {
+                    "routes": {
+                        "legacy": {
+                            "attempt": 2,
+                            "failure": 0,
+                            "success": 2,
+                            "http": {"200": 2},
+                            "valid_attempts": 2,
+                            "accepted": 2,
+                            "success_rate": 1.0,
+                            "pending": 0,
+                            "unpaired": 0,
+                            "ambiguous": 0,
+                            "targets": ["test"],
+                            "reasons": {},
+                        }
+                    },
+                    "successes": 2,
+                    "fallback_successes": 0,
+                    "failures": 0,
+                    "incomplete": 0,
+                    "unclassified_events": 0,
+                },
+                "upload_health": {
+                    "map_check": {
+                        "route": "cps",
+                        "mode": "optional",
+                        "status": "unconfirmed",
+                        "reason": "CPS_ACCEPTANCE_MISSING",
+                        "evidence": "accepted",
+                        "count": 0,
+                    },
+                    "channels": {
+                        "datalog": {
+                            "attempts": 1,
+                            "failures": 1,
+                            "successes": 0,
+                            "rpc_codes": {"1010": 1},
+                            "last_reason": "unverified response",
+                        }
+                    },
+                },
+                "measurement_coverage": {
+                    "slow": {"SDS.P1": {"fresh": 17, "nominal": 18, "percent": 94.4}},
+                    "recovery": {
+                        "SDS.main": {
+                            "failed": 1,
+                            "reasons": ["timeout"],
+                            "last_failed_ms": 923456,
+                            "missing_reasons": 0,
+                            "recovered_ms": 1223456,
+                            "timely_streak": 3,
+                        }
+                    },
+                    "microphone": {
+                        "blocks": 750,
+                        "windows": 1,
+                        "min_rate_hz": 2.5,
+                        "failed": 0,
+                    },
+                },
                 "rules": {"failed_checks": ["sensor_presence"]},
             },
         },
@@ -941,6 +1084,36 @@ def test_batch_report_lists_all_device_findings(monkeypatch, tmp_path):
         f"CHECK_{index}: Finding {index}" for index in range(1, 6)
     ]
     report = (batch_dir / "batch_report.txt").read_text()
+    assert summary["devices"][0]["sd_diagnostics"]["last_csv_line"] == 12
+    assert (
+        "SD UART: mounts=0, remount attempts=0, CSV writes=2, subsystem errors=0"
+        in report
+    )
+    assert "Last SD subsystem error" not in report
+    assert "SD CSV readback verified: SCD4x=2" in report
+    assert summary["devices"][0]["snapshot_counts"]["SDS"]["missed"] == 1
+    assert "SDS UART snapshots: 15 received, 1 missed, first seq 2" in report
+    assert "17/18 (94.4%) fresh per metric" in report
+    assert "Map legacy: 2 attempts, 2 successes" in report
+    assert "Matched HTTP successes: 2/2 (100.0%)" in report
+    assert "Map check: cps optional unconfirmed" in report
+    assert summary["devices"][0]["map_check"]["reason"] == "CPS_ACCEPTANCE_MISSING"
+    assert (
+        summary["device_results"][0]["upload_health"]["map_check"]
+        == summary["devices"][0]["map_check"]
+    )
+    assert "Datalog: 1 attempts, 0 successes, 1 failures" in report
+    assert "RPC 1010 x1" in report and "unverified response" not in report
+    assert summary["devices"][0]["datalog"] == {
+        "attempts": 1,
+        "successes": 0,
+        "failures": 1,
+        "rpc_codes": {"1010": 1},
+    }
+    assert "SDS.main: 1 failed cycle(s) (timeout, 0 unseen)" in report
+    assert "recovery at 1223456 ms, 3 consecutive timely readings" in report
+    assert "750 good blocks, 0 failed, 1 full windows, min rate 2.50 Hz" in report
+    assert summary["devices"][0]["measurement_coverage"]["microphone"]["blocks"] == 750
     for index in range(1, 6):
         assert f"CHECK_{index}: Finding {index}" in report
 

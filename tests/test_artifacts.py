@@ -249,6 +249,11 @@ def test_write_report_includes_final_pass_details(tmp_path):
                 "errors": {"wifi": 0, "sensor": 0, "sd": 0},
             },
             "sensor_samples_count": 14,
+            "sensor_observations": {
+                "snapshot_counts": {
+                    "BME280": {"first_seq": 5, "received": 4, "missed": 0}
+                }
+            },
             "rules": {
                 "verdict": "PASS_CANDIDATE",
                 "status": "ok",
@@ -290,6 +295,7 @@ def test_write_report_includes_final_pass_details(tmp_path):
     assert "- last HEALTH: status=ALIVE, uptime=300s" in report
     assert "- observed metrics: humidity, temperature" in report
     assert "- urban pm: warn (2 series, 1 warnings)" in report
+    assert "BME280 UART snapshots: 4 received, 0 missed, first seq 5" in report
 
 
 def test_write_report_includes_final_fail_details(tmp_path):

@@ -192,6 +192,7 @@ def check_series_flatline(
 def check_sensor_flatlines(
     series: SensorSampleSeries,
     *,
+    initial_voc_wait: frozenset[tuple[str, str]] = frozenset(),
     flatline_window_seconds: int = DEFAULT_FLATLINE_WINDOW_SECONDS,
     flatline_fail_after_seconds: int = DEFAULT_FLATLINE_FAIL_AFTER_SECONDS,
     min_distinct_values: int = DEFAULT_MIN_DISTINCT_VALUES,
@@ -212,6 +213,7 @@ def check_sensor_flatlines(
             min_distinct_values=min_distinct_values,
         )
         for (sensor, metric), records in sorted(series.by_key.items())
+        if (sensor, metric) not in initial_voc_wait
     )
     warning_count = sum(1 for finding in findings if finding.status == "warn")
     failure_count = sum(1 for finding in findings if finding.status == "fail")

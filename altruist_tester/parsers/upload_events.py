@@ -6,17 +6,14 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
-from altruist_tester.parsers.boot_events import (
-    parse_fields_with_spaces,
-    parse_key_value_fields,
-)
+from altruist_tester.parsers.boot_events import parse_fields_with_spaces
 
 UploadChannel = Literal["connectivity", "datalog"]
 UploadStatus = Literal["attempt", "success", "failure"]
 
 _CONNECTIVITY_RE = re.compile(
     r"^\[CONNECTIVITY\]\s+(?P<status>attempt|success|failed)\s+"
-    r"channel=sensors-connectivity\s+seq=(?P<sequence>\d+)"
+    r"channel=sensors-connectivity\s+seq=(?P<sequence>[0-9]{1,10})"
     r"(?:\s+(?P<fields>.+?))?\s*$"
 )
 
@@ -36,6 +33,7 @@ class UploadEvent:
     target: str | None = None
     reason: str | None = None
     raw_fields: dict[str, str] | None = None
+    ambiguous: bool = False
 
     @property
     def is_health_check(self) -> bool:
@@ -54,6 +52,7 @@ class UploadEvent:
             "target": self.target,
             "reason": self.reason,
             "raw_fields": self.raw_fields or {},
+            **({"ambiguous": True} if self.ambiguous else {}),
         }
 
 
@@ -69,7 +68,17 @@ def _format_fields(
 
 
 def _parse_connectivity_event(match: re.Match[str]) -> UploadEvent | None:
-    fields = parse_key_value_fields(match.group("fields") or "")
+    sequence = int(match.group("sequence"))
+    if sequence > 0xFFFFFFFF:
+        return None
+    # Never choose the last of two conflicting route, sequence or status fields.
+    fields = {}
+    ambiguous = False
+    for token in (match.group("fields") or "").split():
+        key, _, value = token.partition("=")
+        if not value or key in fields or key in {"seq", "channel"}:
+            ambiguous = True
+        fields[key] = value
     status = match.group("status")
     target = fields.get("host")
 
@@ -77,23 +86,27 @@ def _parse_connectivity_event(match: re.Match[str]) -> UploadEvent | None:
         reason = fields.get("reason")
         if not reason:
             return None
-        details = _format_fields(fields, exclude=frozenset({"host", "reason"}))
+        details = _format_fields(
+            fields, exclude=frozenset({"host", "reason", "route", "final"})
+        )
         return UploadEvent(
             channel="connectivity",
             status="failure",
-            sequence=int(match.group("sequence")),
+            sequence=sequence,
             target=target,
             reason=f"{reason} {details}" if details else reason,
             raw_fields=fields,
+            ambiguous=ambiguous,
         )
 
     return UploadEvent(
         channel="connectivity",
         status=status,
-        sequence=int(match.group("sequence")),
+        sequence=sequence,
         target=target,
-        reason=_format_fields(fields, exclude=frozenset({"host"})),
+        reason=_format_fields(fields, exclude=frozenset({"host", "route", "final"})),
         raw_fields=fields,
+        ambiguous=ambiguous,
     )
 
 

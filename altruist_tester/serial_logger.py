@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from typing import Any, Protocol
+
+from serial import SerialException
 
 from altruist_tester.artifacts import RunArtifacts, format_timestamp, utc_now
 from altruist_tester.identity import parse_identity_from_serial_line
@@ -21,7 +23,9 @@ from altruist_tester.parsers.payload_events import (
 )
 from altruist_tester.parsers.subsystem_events import (
     SubsystemEvent,
+    parse_sd_diagnostic,
     parse_subsystem_event,
+    verified_csv_sensor,
 )
 from altruist_tester.parsers.upload_events import (
     UploadEvent,
@@ -29,6 +33,7 @@ from altruist_tester.parsers.upload_events import (
 )
 from altruist_tester.samples import SensorSampleSeries
 from altruist_tester.sensor_observations import SensorObservationTracker
+from altruist_tester.sound import SoundCheck
 from altruist_tester.uploads import UploadStats
 
 Number = int | float
@@ -36,7 +41,11 @@ MAX_SERIAL_LINE_BYTES = 65536
 
 
 class SerialIdentityError(ValueError):
-    """UART identifies a different device from the requested batch target."""
+    """USB or UART identity cannot confirm the requested device."""
+
+    def __init__(self, message: str, *, uart_id: str | None = None):
+        super().__init__(message)
+        self.uart_id = uart_id
 
 
 class SerialReader(Protocol):
@@ -178,6 +187,42 @@ class SubsystemEventsSummary:
         }
 
 
+@dataclass(slots=True)
+class SDDiagnostics:
+    """Count UART evidence in capture order, independently of acceptance."""
+
+    mounts: int = 0
+    remount_attempts: int = 0
+    command_errors: int = 0
+    first_command_error_line: int | None = None
+    csv_writes: int = 0
+    csv_verified: dict[str, int] = field(default_factory=dict)
+    reported_write_failures: int = 0
+    errors: int = 0
+    last_error_reason: str | None = None
+    last_error_line: int | None = None
+    last_csv_line: int | None = None
+
+    def as_dict(self) -> dict[str, object]:
+        if not (
+            self.mounts
+            or self.remount_attempts
+            or self.csv_writes
+            or self.csv_verified
+            or self.reported_write_failures
+            or self.errors
+            or self.command_errors
+        ):
+            return {}
+        result = asdict(self)
+        if self.last_error_line is not None:
+            result["csv_after_last_error"] = (
+                self.last_csv_line is not None
+                and self.last_csv_line > self.last_error_line
+            )
+        return result
+
+
 @dataclass(frozen=True, slots=True)
 class PayloadObservationsSummary:
     """Aggregate parsed firmware payload metadata for a run."""
@@ -252,6 +297,9 @@ class SerialLogStats:
     upload_stats: UploadStats = field(default_factory=UploadStats)
     serial_device_ids: tuple[str, ...] = ()
     sensor_observations: dict[str, object] = field(default_factory=dict)
+    sd_diagnostics: dict[str, object] = field(default_factory=dict)
+    read_error: str | None = None
+    capture_elapsed_seconds: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -387,8 +435,10 @@ def _append_subsystem_event(
     subsystem_event: SubsystemEvent,
     records: list[dict[str, object]],
     summary: SubsystemEventsSummary,
+    line_number: int,
 ) -> SubsystemEventsSummary:
     payload = subsystem_event.as_event_payload()
+    payload["line_number"] = line_number
     event = artifacts.append_event("subsystem_event", **payload)
     records.append({"ts": event["ts"], **payload})
     return _update_subsystem_events_summary(summary, subsystem_event, event["ts"])
@@ -562,6 +612,7 @@ def capture_raw_serial(
     observation_settings: dict | None = None,
     observation_rules: dict | None = None,
     observation_activity_only: tuple[str, ...] = (),
+    sound: SoundCheck | None = None,
 ) -> SerialLogStats:
     """Capture raw serial output until the requested duration elapses.
 
@@ -601,6 +652,7 @@ def capture_raw_serial(
     build_event_records: list[dict[str, object]] = []
     subsystem_events_summary = SubsystemEventsSummary()
     subsystem_event_records: list[dict[str, object]] = []
+    sd = SDDiagnostics()
     payload_observations_summary = PayloadObservationsSummary()
     payload_observation_records: list[dict[str, object]] = []
     keyword_alerts: list[dict[str, str]] = []
@@ -610,6 +662,7 @@ def capture_raw_serial(
         expected_settings=observation_settings,
         profile_rules=observation_rules or {},
         activity_only=observation_activity_only,
+        sound=sound,
     )
     upload_stats = UploadStats()
     serial_device_ids: list[str] = []
@@ -639,9 +692,17 @@ def capture_raw_serial(
             )
         )
 
+    read_error = None
     with artifacts.serial_log.open("ab") as raw_log, artifacts.capture_jsonl():
         while (now := clock()) < deadline:
-            chunk = serial_port.readline(MAX_SERIAL_LINE_BYTES + 1)
+            try:
+                chunk = serial_port.readline(MAX_SERIAL_LINE_BYTES + 1)
+            except SerialException as exc:
+                if not artifacts.mode:
+                    raise
+                # Preserve observed failures for the interrupted slot.
+                read_error = str(exc)
+                break
             now = clock()
             if not chunk:
                 emit_progress(now)
@@ -708,6 +769,8 @@ def capture_raw_serial(
                     build_event_records,
                     build_events_summary,
                 )
+                if artifacts.mode and build_event.profile not in (None, "debug"):
+                    break
 
             subsystem_event = parse_subsystem_event(decoded_line)
             if subsystem_event is not None:
@@ -716,7 +779,36 @@ def capture_raw_serial(
                     subsystem_event,
                     subsystem_event_records,
                     subsystem_events_summary,
+                    lines_read,
                 )
+                if (
+                    subsystem_event.subsystem == "sd"
+                    and subsystem_event.level == "error"
+                ):
+                    sd.errors += 1
+                    sd.last_error_line = lines_read
+                    sd.last_error_reason = subsystem_event.reason
+                elif sensor := verified_csv_sensor(subsystem_event.line):
+                    sd.csv_verified[sensor] = sd.csv_verified.get(sensor, 0) + 1
+
+            sd_event = parse_sd_diagnostic(decoded_line)
+            if sd_event is not None:
+                artifacts.append_event(
+                    "sd_diagnostic", line_number=lines_read, **sd_event
+                )
+                if sd_event["action"] == "csv_write":
+                    sd.csv_writes += 1
+                    sd.last_csv_line = lines_read
+                elif sd_event["action"] == "csv_failure_delta":
+                    sd.reported_write_failures += sd_event["count"]
+                elif sd_event["action"] == "mount":
+                    sd.mounts += 1
+                elif sd_event["action"] == "remount":
+                    sd.remount_attempts += 1
+                elif sd_event["action"] == "command_error":
+                    sd.command_errors += 1
+                    if sd.first_command_error_line is None:
+                        sd.first_command_error_line = lines_read
 
             serial_device_id = parse_identity_from_serial_line(decoded_line)
             if (
@@ -737,7 +829,8 @@ def capture_raw_serial(
             ):
                 raise SerialIdentityError(
                     f"Expected MAC {expected_device_id}, "
-                    f"UART reports {serial_device_id}"
+                    f"UART reports {serial_device_id}",
+                    uart_id=serial_device_id,
                 )
 
             keyword_alerts.extend(
@@ -782,7 +875,8 @@ def capture_raw_serial(
                         ):
                             raise SerialIdentityError(
                                 f"Expected MAC {expected_device_id}, "
-                                f"UART reports {observed_id}"
+                                f"UART reports {observed_id}",
+                                uart_id=observed_id,
                             )
                         if observed_id not in serial_device_ids:
                             serial_device_ids.append(observed_id)
@@ -808,6 +902,7 @@ def capture_raw_serial(
                     boot_event,
                     build_event,
                     subsystem_event,
+                    sd_event,
                     payload_observation,
                     upload_event,
                     metrics,
@@ -816,9 +911,12 @@ def capture_raw_serial(
                 structured_events_count += 1
             emit_progress(now)
 
-    emit_progress(clock(), complete=True)
+    if read_error is None and now >= deadline:
+        emit_progress(clock(), complete=True)
 
     return SerialLogStats(
+        read_error=read_error,
+        capture_elapsed_seconds=now - started_at,
         lines_read=lines_read,
         bytes_read=bytes_read,
         capture_started_at=capture_started_at,
@@ -833,6 +931,7 @@ def capture_raw_serial(
         build_event_records=tuple(build_event_records),
         subsystem_events=subsystem_events_summary,
         subsystem_event_records=tuple(subsystem_event_records),
+        sd_diagnostics=sd.as_dict(),
         payload_observations=payload_observations_summary,
         payload_observation_records=tuple(payload_observation_records),
         keyword_alerts_count=len(keyword_alerts),
@@ -841,5 +940,5 @@ def capture_raw_serial(
         sensor_series=sensor_series,
         upload_stats=upload_stats,
         serial_device_ids=tuple(serial_device_ids),
-        sensor_observations=observation_tracker.as_dict(),
+        sensor_observations=observation_tracker.as_dict(utc_now()),
     )

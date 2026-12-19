@@ -1,13 +1,22 @@
 # Firmware diagnostic procedures
 
-Firmware diagnostic commands are implemented in
-`altruist_tester/diagnostics.py` and `diagnostic_checks.py`. They supplement normal
-tester acceptance; their PASS applies only to the requested checks and does not
-imply acceptance of a device, delivery route or all firmware targets.
+Use these tools to investigate a specific firmware behavior. For device
+acceptance, use [the tester modes](../README.md#acceptance-modes). A
+diagnostic PASS covers only the requested checks.
+
+| Command | Device access | What it checks |
+| --- | --- | --- |
+| [`extract`](#safe-extraction-without-devices) | Offline | Summarize an existing UART file using an allowlist |
+| [`http-check`](#http-readiness-and-optional-device-actions) | Live HTTP | Check identity and status. Optional flags can change settings and restart the device. |
+| [`uart-capture`](#uart-startup-and-cadence-are-explicit) | Exclusive USB serial | Record startup and evaluate a separate observation window |
+
+Run from the tester root after `uv sync --locked`. Use an authorized device
+for live procedures and stop any other capture on the port. Both live
+commands require `--firmware-commit` with **exactly seven hexadecimal digits**
+matching the reported revision. Check the BUILD value before starting.
+The acceptance CLI accepts a wider range of revision lengths.
 
 ## Safe extraction without devices
-
-From the tester Git root, using the existing environment:
 
 ```sh
 .venv/bin/python -B -m altruist_tester.diagnostics extract \
@@ -89,11 +98,8 @@ This operation does not claim persistence or restoration. Keep its before/after
 results when bracketing a passive UART window; do not run mode changes during
 that observation window. Custom debug forced minima other than 4 are not covered.
 
-To exercise modes, snapshot and persistence, explicitly add:
-
-```sh
---exercise --timeout-seconds 240 --restore-reserve-seconds 60
-```
+For the full mode, snapshot and persistence test, add `--exercise` and
+`--restore-reserve-seconds 60` to the HTTP command above. Keep the 240 s timeout.
 
 `--exercise` and `--set-level` are mutually exclusive. Exercise is a device-changing
 operation: in the successful standard path it makes **four restart/save cycles**:
@@ -142,9 +148,13 @@ USB metadata is not used to infer Urban versus Insight.
   --duration-seconds 330
 ```
 
-No reset command is sent; DTR/RTS are set false before opening. This does not
-prove that opening CDC cannot reset a particular device. A serial exclusive open
-is requested. The tool does not flash, erase or reconfigure a device.
+The capture uses the same pySerial DTR/RTS defaults as `run` and `batch`
+and requests exclusive access. Setting both to `False` on open can cause
+a USB reset on ESP32-C6. No reset command is sent. Opening CDC can still
+affect the device depending on its driver and board. When checking continuity,
+compare boot counters and uptime before and after the capture. A fresh BUILD
+alone cannot prove uninterrupted operation. The tool does not flash, erase
+or reconfigure the device.
 
 Startup data is kept separately and excluded from the observation predicate.
 For debug, duration must cover declared cadence plus margin. Supply the actual
@@ -168,14 +178,15 @@ Use `--cadence-seconds 0 --margin-seconds 0` for release windows.
 
 Off requires zero bytes. Errors/Events require structurally valid LOG/BUILD and
 no detailed tags/sensor JSON; Errors forbids non-error automatic events. An
-empty Errors/Events window is NOT_CHECKED, not a vacuous successful test of event
-filtering. Debug requires a complete, parseable `[HEALTH]` record and recognized
+Errors/Events window without a LOG record is NOT_CHECKED, even if it
+contains BUILD alone. Debug requires a complete, parseable `[HEALTH]` record and recognized
 sensor measurements from UART v2 or ordinary debug sensor JSON. The summary
 keeps `health_records` separately from raw HEALTH tag counts. Insight also
-requires all six BME680 VOC/gas fields, including `voc_ppb` (current firmware).
-The ordinary Insight presence preset requires temperature, humidity and pressure;
-this diagnostic predicate requires the complete VOC/gas field set. These checks do not run
-the normal flatline, upload, freshness or full sensor acceptance rules.
+requires all six BME680 VOC/gas fields, including `voc_ppb`. During
+initial warmup, an Insight can lack numeric estimates and return
+`voc_gas_missing` here. [Production](sensor-log-patterns.md#bme680-gas-measurements)
+evaluates fresh physical gas conversions separately. This diagnostic
+does not run the normal flatline, upload, freshness or acceptance rules.
 
 ## Exit codes and software validation
 
@@ -186,7 +197,8 @@ browser, and passive capture's mode confirmation) remain explicit but do not
 turn a narrower requested check into full-device acceptance. The ordinary
 `altruist-tester` CLI and its code meanings are unchanged.
 
-Run the existing local tools without syncing/installing dependencies:
+For local validation, prepare the development environment with
+`uv sync --locked --dev`, then run the checks below.
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -B -m pytest -q -p no:cacheprovider tests/test_diagnostics.py
@@ -197,4 +209,4 @@ PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -B -m pytest -q -p no:cacheprovider t
 Tests use synthetic credentials, fake firmware, fake clocks and mocked HTTP/serial.
 They block real sockets, USB discovery and serial opens. Software checks do not
 establish hardware cadence, reboot counter behavior, restoration, browser UI or
-USB side effects for the replacement procedures.
+USB side effects.

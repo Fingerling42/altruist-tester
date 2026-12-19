@@ -53,23 +53,16 @@ silence_fail_after = "10m"
 startup_window = "10m"
 
 [uploads]
-connectivity = "optional"
-datalog = "optional"
-
-[uploads.connectivity_thresholds]
-min_successes = 1
-min_success_rate = 0.8
-max_consecutive_failures = 5
-
-[uploads.datalog_thresholds]
-min_successes = 1
-min_success_rate = 0.8
-max_consecutive_failures = 3
+# Match the configured device route. Legacy needs a POST attempt, CPS a matched HTTP success.
+route = "legacy" # legacy | cps
+mode = "optional" # required | optional | disabled
 
 # Select the firmware contract and set effective values before capture.
 # These examples assume send=30000 ms, SDS=300000 ms and enabled gas on Insight.
 # BUILD is saved separately; an unknown BUILD is never mapped to a local checkout.
 [observations]
+# See sensor_observations.gas_probe for heater and conversion checks.
+# These probes do not count as VOC measurements or authorize shipment.
 activity_only = ["BME680.gas"]
 firmware_source = "Altruist debug UART v2"
 settings_rule = "BME/SCD max(300000,send); SDS max(30000,SDS); noise fetch=100"

@@ -16,8 +16,10 @@ from altruist_tester.rules.defaults import (
     DEFAULT_SENSOR_RANGES,
     SensorRange,
 )
-from altruist_tester.rules.uploads import UploadChannelConfig, UploadMode
+from altruist_tester.rules.presence import canonical_sensor_name
+from altruist_tester.rules.uploads import MapCheck, UploadChannelConfig, UploadMode
 from altruist_tester.sensor_contract import METRICS, SETTINGS, validate_settings
+from altruist_tester.sound import SoundCheck
 
 BATCH_DEVICE_MODELS = frozenset({"urban", "insight"})
 
@@ -53,6 +55,10 @@ class BatchConfig:
     wait_port_timeout_input: str = "2m"
     wait_port_timeout_seconds: int | None = 120
     devices: tuple[BatchDeviceConfig, ...] = ()
+    mode: str | None = None
+    previous_batch: Path | None = None
+    previous_device: dict | None = None
+    sound: SoundCheck | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +88,7 @@ class TesterConfig:
         default_factory=UploadChannelConfig
     )
     datalog_upload: UploadChannelConfig = field(default_factory=UploadChannelConfig)
+    map_check: MapCheck | None = None
 
     observation_settings: Mapping[str, dict] = field(default_factory=dict)
     observation_rules: Mapping[str, str] = field(default_factory=dict)
@@ -214,6 +221,60 @@ def _duration_input(value: object, name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ConfigError(f"{name} must be a duration string or seconds")
     return value.strip()
+
+
+PRODUCTION_REPEAT_SECONDS = 90 * 60
+
+# Modes set a capture window. They never lower the profile's evidence limits.
+ACCEPTANCE_WINDOWS = {
+    "quick": ("16m", 600, 960),
+    "production": ("90m", 3600, 5400),
+    "soak": ("24h", 86400, 259200),
+}
+
+
+def capture_window(mode: str | None, duration: str | None) -> tuple[str, int]:
+    if mode is not None:
+        if not isinstance(mode, str) or mode not in ACCEPTANCE_WINDOWS:
+            raise ConfigError("mode must be quick, production or soak")
+        default, minimum, maximum = ACCEPTANCE_WINDOWS[mode]
+        if duration is None:
+            duration = default
+    if duration is None:
+        raise ConfigError("Specify --duration or --mode")
+    try:
+        seconds = parse_duration_seconds(duration)
+    except DurationParseError as exc:
+        raise ConfigError(str(exc)) from exc
+    if mode is not None and not minimum <= seconds <= maximum:
+        raise ConfigError(f"{mode} requires {minimum} to {maximum} seconds")
+    return duration, seconds
+
+
+def validate_acceptance_profile(model: str | None, profile: TesterConfig) -> None:
+    if model not in BATCH_DEVICE_MODELS:
+        raise ConfigError("Acceptance requires an explicit device model")
+    settings = profile.observation_settings
+    required = (
+        {"BME280", "SDS", "ICS43434"} if model == "urban" else {"SCD4x", "BME680"}
+    )
+    presets = {canonical_sensor_name(s) for s in profile.expected_sensors}
+    if not required <= settings.keys() or not all(
+        canonical_sensor_name(sensor) in presets for sensor in required
+    ):
+        raise ConfigError(
+            f"Expected {model} settings and presets for {sorted(required)}"
+        )
+    if model == "insight" and not settings["BME680"]["gas_enabled"]:
+        raise ConfigError("Standard Insight acceptance requires gas_enabled = true")
+    if (
+        profile.connectivity_upload.mode != "disabled"
+        or profile.datalog_upload.mode != "disabled"
+    ):
+        raise ConfigError(
+            "Aggregate upload thresholds are diagnostic only. For acceptance use "
+            "[uploads] route = 'legacy' or 'cps' and mode = 'optional' or 'required'"
+        )
 
 
 def _path_value(
@@ -395,6 +456,11 @@ def _batch_device_config(
     )
 
 
+def safe_artifact_name(value: str) -> str:
+    """Return the directory segment used when reserving a worker slot."""
+    return re.sub(r"[^A-Za-z0-9_.-]+", "-", value).strip("-_.") or "unknown"
+
+
 def _validate_unique_batch_values(
     values: tuple[tuple[object, str], ...],
     *,
@@ -433,9 +499,18 @@ def validate_batch_config(config: BatchConfig) -> None:
                 f"{name}.config is required because no batch.device_config is set"
             )
 
+        if config.mode is not None:
+            if not device.expected_mac:
+                raise ConfigError(f"{name}.expected_mac is required for acceptance")
+            validate_acceptance_profile(
+                device.model, load_tester_config(device.effective_config)
+            )
+
     _validate_unique_batch_values(
-        tuple((device.slot, device.slot) for device in config.devices),
-        name="slot",
+        tuple(
+            (safe_artifact_name(device.slot), device.slot) for device in config.devices
+        ),
+        name="slot directory",
     )
     _validate_unique_batch_values(
         tuple((device.port, device.slot) for device in config.devices),
@@ -467,7 +542,7 @@ def validate_batch_config(config: BatchConfig) -> None:
             )
 
 
-def load_batch_config(path: Path) -> BatchConfig:
+def load_batch_config(path: Path, *, mode: str | None = None) -> BatchConfig:
     """Load a USB batch TOML configuration.
 
     :param path: Path to a batch TOML file.
@@ -480,11 +555,15 @@ def load_batch_config(path: Path) -> BatchConfig:
     data = _load_toml(path)
     base_dir = path.parent
     batch = _require_mapping(data.get("batch"), "batch")
-    duration_input = _duration_input(batch.get("duration"), "batch.duration")
-    duration_seconds = _duration_value(
-        batch.get("duration"),
-        "batch.duration",
-        0,
+    if "mode" in batch:
+        if mode is not None and batch["mode"] != mode:
+            raise ConfigError("--mode conflicts with batch.mode")
+        mode = batch["mode"]
+    duration_input, duration_seconds = capture_window(
+        mode,
+        _duration_input(batch.get("duration"), "batch.duration")
+        if "duration" in batch or mode is None
+        else None,
     )
     default_config = _path_value(
         batch.get("device_config"),
@@ -498,6 +577,7 @@ def load_batch_config(path: Path) -> BatchConfig:
         raise ConfigError("devices must contain at least one device")
 
     config = BatchConfig(
+        mode=mode,
         duration_input=duration_input,
         duration_seconds=duration_seconds,
         baud=_int_value(batch.get("baud"), "batch.baud", 115200),
@@ -558,6 +638,29 @@ def load_tester_config(path: Path | None) -> TesterConfig:
     serial = _optional_table(data, "serial")
     log_contract = _optional_table(data, "log_contract")
     uploads = _optional_table(data, "uploads")
+    map_check = None
+    if "route" in uploads or "mode" in uploads:
+        if uploads.keys() - {"route", "mode"}:
+            raise ConfigError(
+                "[uploads] route and mode cannot be combined with diagnostic settings"
+            )
+        route = _required_string(uploads.get("route"), "uploads.route").lower()
+        if route not in ("legacy", "cps"):
+            raise ConfigError("uploads.route must be legacy or cps")
+        if "mode" not in uploads:
+            raise ConfigError("uploads.mode is required when selecting a route")
+        map_check = MapCheck(
+            route, _upload_mode(uploads["mode"], "uploads.mode", "disabled")
+        )
+    elif uploads.keys() - {
+        "connectivity",
+        "datalog",
+        "connectivity_thresholds",
+        "datalog_thresholds",
+    }:
+        raise ConfigError(
+            "Unknown [uploads] setting. Use route and mode for Map checks"
+        )
     connectivity_thresholds = _require_mapping(
         uploads.get("connectivity_thresholds", {}),
         "uploads.connectivity_thresholds",
@@ -569,6 +672,7 @@ def load_tester_config(path: Path | None) -> TesterConfig:
 
     settings, rules = _observation_profile(data)
     return TesterConfig(
+        map_check=map_check,
         observation_settings=settings,
         observation_activity_only=_activity_only(data, settings),
         observation_rules=rules,

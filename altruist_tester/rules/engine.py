@@ -37,6 +37,7 @@ from altruist_tester.rules.subsystems import (
     check_subsystem_health,
 )
 from altruist_tester.rules.uploads import (
+    MapCheck,
     UploadChannelConfig,
     UploadHealthReport,
     check_upload_health,
@@ -67,6 +68,7 @@ class RuleEngineConfig:
     expected_metrics: tuple[str, ...] = ()
     expected_sensors: tuple[str, ...] = ()
     device_model: str | None = None
+    mode: str | None = None
     sensor_ranges: Mapping[str, SensorRange] = field(
         default_factory=lambda: dict(DEFAULT_SENSOR_RANGES)
     )
@@ -81,6 +83,7 @@ class RuleEngineConfig:
         default_factory=UploadChannelConfig
     )
     datalog_upload: UploadChannelConfig = field(default_factory=UploadChannelConfig)
+    map_check: MapCheck | None = None
     log_contract_startup_window_seconds: int = 10 * 60
     reference_time: datetime | None = None
     duration_seconds: int = 0
@@ -459,14 +462,23 @@ def evaluate_rules(
         warn_on_unknown=config.warn_on_unknown_ranges,
         unknown_non_negative_metrics=config.unknown_non_negative_metrics,
     )
+    sensor_cadence = check_observation_cadence(
+        stats.sensor_observations,
+        config.reference_time,
+        allow_initial_voc_wait=config.mode == "production"
+        and config.device_model == "insight",
+    )
     sensor_flatlines = check_sensor_flatlines(
         stats.sensor_series,
         flatline_window_seconds=config.flatline_window_seconds,
         flatline_fail_after_seconds=config.flatline_fail_after_seconds,
         min_distinct_values=config.flatline_min_distinct_values,
-    )
-    sensor_cadence = check_observation_cadence(
-        stats.sensor_observations, config.reference_time
+        initial_voc_wait=frozenset(
+            (row.sensor, row.metric)
+            for row in sensor_cadence.findings
+            if row.status == "initial_wait"
+            and row.samples_count < config.flatline_min_distinct_values
+        ),
     )
     runtime_counters = check_runtime_counters(stats.dev_metrics_records)
     serial_silence = check_serial_silence(
@@ -496,6 +508,7 @@ def evaluate_rules(
     )
     upload_health = check_upload_health(
         stats.upload_stats,
+        map_check=config.map_check,
         connectivity=config.connectivity_upload,
         datalog=config.datalog_upload,
     )

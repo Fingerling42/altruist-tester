@@ -13,10 +13,93 @@ from altruist_tester.sensor_acceptance import (
     elapsed,
     finding,
 )
-from altruist_tester.sensor_contract import metric_channel, parse_contract
+from altruist_tester.sensor_contract import (
+    GAS_FLAGS,
+    GAS_VALID,
+    HEATER_STABLE,
+    metric_channel,
+    parse_contract,
+)
+from altruist_tester.sound import SoundCheck
 
 MARKER = '"_observations"'
 parse_sensor_observation = parse_contract
+
+
+@dataclass(slots=True)
+class GasProbeEvidence:
+    """Physical BME680 evidence from post-baseline attempts, never VOC samples."""
+
+    valid: int = 0
+    invalid: Counter = field(default_factory=Counter)
+    unseen: int = 0
+    last_valid_ms: int | None = None
+    last_invalid_ms: int | None = None
+    max_gap_ms: int = 0
+    consecutive_valid: int = 0
+
+    def observe(self, snapshot: dict, previous: dict) -> None:
+        probe = snapshot["probes"]["gas"]
+        prior = previous["probes"]["gas"]
+        attempts = probe["attempts_total"] - prior["attempts_total"]
+        if not attempts:
+            return
+        # A counter jump reveals no flags or resistance for intermediate attempts.
+        self.unseen += attempts - 1
+        at = probe["last_attempt_ms"]
+        if probe["result"] != "activity":
+            reason = probe["result"]
+        elif probe["gas_status"] & GAS_FLAGS != GAS_FLAGS:
+            reason = {
+                0: "both_flags_missing",
+                HEATER_STABLE: "gas_valid_missing",
+                GAS_VALID: "heater_unstable",
+            }[probe["gas_status"] & GAS_FLAGS]
+        else:
+            # The contract already requires a positive resistance for activity.
+            if self.last_valid_ms is not None:
+                gap = at - self.last_valid_ms
+                self.max_gap_ms = max(self.max_gap_ms, gap)
+                if gap >= snapshot["settings"]["measurement_interval_ms"] + 60000:
+                    self.consecutive_valid = 0
+            self.valid += 1
+            self.last_valid_ms = at
+            self.consecutive_valid = 1 if attempts > 1 else self.consecutive_valid + 1
+            return
+        self.invalid[reason] += 1
+        self.last_invalid_ms = at
+        self.consecutive_valid = 0
+
+    def report(self, snapshot: dict, tail_seconds: float) -> dict:
+        interval = snapshot["settings"]["measurement_interval_ms"] / 1000
+        age = (
+            (snapshot["time_ms"] - self.last_valid_ms) / 1000 + tail_seconds
+            if self.last_valid_ms is not None
+            else None
+        )
+        if self.invalid and not self.consecutive_valid:
+            status = "invalid"
+        elif age is not None and age >= 2 * interval + 300:
+            status = "stale"
+        elif self.invalid:
+            status = "valid_after_error"
+        elif self.unseen or max(self.max_gap_ms / 1000, age or 0) >= interval + 60:
+            status = "incomplete"
+        elif self.valid < 3:
+            status = "insufficient"
+        else:
+            status = "observed"
+        return {
+            "status": status,
+            "valid": self.valid,
+            "invalid": dict(self.invalid),
+            "unseen": self.unseen,
+            "last_valid_ms": self.last_valid_ms,
+            "last_invalid_ms": self.last_invalid_ms,
+            "age_seconds": age,
+            "max_gap_seconds": self.max_gap_ms / 1000,
+            "consecutive_valid": self.consecutive_valid,
+        }
 
 
 @dataclass(slots=True)
@@ -28,12 +111,15 @@ class SensorObservationTracker:
     expected_settings: dict | None = None
     profile_rules: dict = field(default_factory=dict)
     activity_only: tuple[str, ...] = ()
+    sound: SoundCheck | None = None
     _probe_baselines: dict[str, int] = field(default_factory=dict)
+    _gas: GasProbeEvidence = field(default_factory=GasProbeEvidence)
     profile_error: dict | None = None
     selected: bool = False
     snapshots: int = 0
     duplicates: int = 0
     missed_snapshots: int = 0
+    snapshot_counts: dict[str, dict[str, int]] = field(default_factory=dict)
     unobserved_updates: int = 0
     issues: Counter = field(default_factory=Counter)
     coverage: Counter = field(default_factory=Counter)
@@ -75,6 +161,11 @@ class SensorObservationTracker:
             self._retired_boots.add(self._boot)
             self.latest.clear()
             self._snapshots.clear()
+            self._probe_baselines.clear()
+            self._gas = GasProbeEvidence()
+            if self.sound:
+                for values in self.sound.levels.values():
+                    values.clear()
         self._boot = boot
         self._origins.setdefault(
             boot, received - timedelta(milliseconds=snapshot["time_ms"])
@@ -164,11 +255,14 @@ class SensorObservationTracker:
             ):
                 self.issues["measurement_regression"] += 1
                 return {"invalid_reason": "measurement_regression"}, []
+        counts = self.snapshot_counts.setdefault(
+            sensor, {"first_seq": snapshot["snapshot_seq"], "received": 0, "missed": 0}
+        )
+        counts["received"] += 1
         if previous:
-            self.missed_snapshots += (
-                snapshot["snapshot_seq"] - previous["snapshot_seq"] - 1
-            )
-        if previous:
+            missed = snapshot["snapshot_seq"] - previous["snapshot_seq"] - 1
+            counts["missed"] += missed
+            self.missed_snapshots += missed
             delta = snapshot["failures"]["next_seq"] - previous["failures"]["next_seq"]
             visible = sum(
                 r["seq"] >= previous["failures"]["next_seq"]
@@ -177,7 +271,11 @@ class SensorObservationTracker:
             if delta > visible:
                 self.coverage["failure_tail_eviction"] += delta - visible
             if "noise" in snapshot:
-                if snapshot["snapshot_seq"] > previous["snapshot_seq"] + 1:
+                if self.sound and not self.issues["reboot"]:
+                    self.sound.observe(
+                        snapshot, previous, self._origins[boot], received
+                    )
+                if missed:
                     self.coverage["noise_interval_loss"] += 1
                 completed = (
                     snapshot["noise"]["window_current"]["seq"]
@@ -193,6 +291,8 @@ class SensorObservationTracker:
             self._probe_baselines.setdefault(
                 f"{sensor}.{name}", probe["activity_total"]
             )
+            if name == "gas" and previous:
+                self._gas.observe(snapshot, previous)
         self.acceptance.activity_only = self.activity_only
         self.acceptance.feed(snapshot, previous, received)
         self._snapshots[sensor] = snapshot
@@ -202,7 +302,7 @@ class SensorObservationTracker:
             key = sensor, item["metric"]
             prior = self.latest.get(key)
             is_new = item["seq"] > 0 and (prior is None or item["seq"] > prior["seq"])
-            if prior and is_new:
+            if prior and is_new and snapshot["settings"]["publication"] == "on_update":
                 self.unobserved_updates += max(0, item["seq"] - prior["seq"] - 1)
             if not is_new and item["seq"] > 0:
                 self.duplicates += 1
@@ -240,8 +340,15 @@ class SensorObservationTracker:
                 )
         return snapshot, samples
 
-    def as_dict(self) -> dict:
+    def as_dict(self, reference_time: datetime | None = None) -> dict:
+        gas = self._snapshots.get("BME680")
+        probe = None
+        if gas and "gas" in gas.get("probes", {}):
+            state = self.acceptance.sensors[(gas["boot_id"], "BME680")]
+            received = state["received_ts"]
+            probe = self._gas.report(gas, elapsed(reference_time, received))
         return {
+            "gas_probe": probe,
             "acceptance": self.acceptance.as_dict(),
             "expected_settings": self.expected_settings,
             "profile_rules": self.profile_rules,
@@ -253,6 +360,9 @@ class SensorObservationTracker:
             "snapshots": self.snapshots,
             "duplicates": self.duplicates,
             "missed_snapshots": self.missed_snapshots,
+            "snapshot_counts": {
+                sensor: counts.copy() for sensor, counts in self.snapshot_counts.items()
+            },
             "unobserved_updates": self.unobserved_updates,
             "issues": dict(self.issues),
             "coverage": dict(self.coverage),
@@ -316,6 +426,27 @@ def validate_transition(previous: dict, current: dict) -> None:
 
     require(current["cycle_seq"] >= previous["cycle_seq"], "cycle_regression")
     cycle_delta = current["cycle_seq"] - previous["cycle_seq"]
+    if "gas_reading" in previous or "gas_reading" in current:
+        require(
+            "gas_reading" in current
+            and ("gas_reading" in previous or not previous["cycle_seq"]),
+            "gas_reading_missing",
+        )
+        if not cycle_delta:
+            require(
+                previous.get("gas_reading") == current["gas_reading"],
+                "gas_reading_without_cycle",
+            )
+        elif cycle_delta == 1:
+            old_seq = next(
+                (m["seq"] for m in previous["metrics"] if m["metric"] == "voc_ppb"), 0
+            )
+            new = next(m for m in current["metrics"] if m["metric"] == "voc_ppb")
+            calculated = (
+                current["gas_reading"]["voc"] == "updated"
+                and current["channels"]["gas"]["state"] == "ok"
+            )
+            require(new["seq"] - old_seq == int(calculated), "voc_update_conflict")
     channel_deltas = [
         current["channels"][name]["cycles_total"] - c["cycles_total"]
         for name, c in previous["channels"].items()
@@ -391,6 +522,8 @@ def validate_transition(previous: dict, current: dict) -> None:
             for k in ("attempts_total", "transfers_total", "activity_total")
         ]
         require(0 <= deltas[2] <= deltas[1] <= deltas[0], "probe_counter_regression")
+        if deltas[0] and probe["result"] == "activity":
+            require(deltas[2] > 0, "probe_activity_not_advanced")
         if deltas[0] == 0:
             require(probe == prior, "probe_changed_without_attempt")
         for stem, delta in zip(
@@ -459,6 +592,16 @@ def validate_transition(previous: dict, current: dict) -> None:
     a, b = old["window_current"], new["window_current"]
     require(b["seq"] >= a["seq"], "noise_window_regression")
     success_delta = new["successful_blocks_total"] - old["successful_blocks_total"]
+    if "successful_blocks" in new["interval"]:
+        blocks = new["interval"]["successful_blocks"]
+        require(
+            blocks <= success_delta
+            and (
+                current["snapshot_seq"] > previous["snapshot_seq"] + 1
+                or blocks == success_delta
+            ),
+            "noise_interval_blocks_conflict",
+        )
     if a["seq"] == b["seq"]:
         require(
             b["successful_blocks"] - a["successful_blocks"] == success_delta,
@@ -545,18 +688,26 @@ def activity_findings(report: dict, reference_time: datetime | None) -> list[dic
             if sensor == "ICS43434"
             else 2 * snapshot["settings"]["measurement_interval_ms"] / 1000 + 300
         )
-        if (
-            probe["activity_total"] <= baseline
-            or probe["result"] != "activity"
-            or age >= limit
-        ):
+        reasons = []
+        if probe["result"] != "activity":
+            reasons.append(f"latest probe result={probe['result']}")
+        if probe["activity_total"] <= baseline:
+            counts = report.get("snapshot_counts", {}).get(sensor, {})
+            if counts.get("received") == 1:
+                reasons.append(f"only baseline snapshot received (activity={baseline})")
+            else:
+                reasons.append(
+                    "no activity increase after baseline "
+                    f"(baseline={baseline}, latest={probe['activity_total']})"
+                )
+        if age >= limit and probe["last_activity_ms"] is not None:
+            reasons.append(f"stale activity (age={age:g}s, limit={limit:g}s)")
+        if reasons:
             findings.append(
                 finding(
                     "fail",
                     "SENSOR_ACTIVITY_UNCONFIRMED",
-                    f"{pair}: no fresh activity after baseline, failed latest "
-                    "acquisition or stale evidence; "
-                    f"result={probe['result']}, age={age:g}s",
+                    f"{pair}: " + ", ".join(reasons),
                 )
             )
         else:

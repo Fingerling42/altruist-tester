@@ -127,6 +127,22 @@ def test_invalid_optional_context_keeps_base_metrics():
     assert metrics.last_section_id is None
 
 
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ("1797643600", 1797643600),
+        ("0", 0),
+        ("-1", None),
+        ("bad", None),
+        ("1" * 11, None),
+    ],
+)
+def test_optional_device_clock_does_not_replace_uptime(value, expected):
+    metrics = parse_health_line(HEALTH_LINE + " unix_s=" + value)
+    assert metrics.as_event_payload()["unix_s"] == expected
+    assert metrics.uptime_sec == parse_health_line(HEALTH_LINE).uptime_sec
+
+
 def test_metrics_event_payload_is_json_friendly():
     metrics = DevMetrics(
         status="ALIVE",
@@ -151,6 +167,7 @@ def test_metrics_event_payload_is_json_friendly():
         "prev_free_heap": None,
         "last_section_id": None,
         "last_section": None,
+        "unix_s": None,
     }
 
 

@@ -4,6 +4,7 @@ import pytest
 from typer.testing import CliRunner
 
 from altruist_tester.cli import app
+from altruist_tester.parsers.upload_events import parse_upload_event
 from altruist_tester.ports import SerialPortInfo
 from altruist_tester.serial_logger import DevMetricsSummary, SerialLogStats
 from tests.cli_helpers import (
@@ -14,6 +15,58 @@ from tests.cli_helpers import (
     uart_cadence_report,
 )
 from tests.helpers import sample_record, sample_series, uart_snapshot
+
+
+@pytest.mark.parametrize(
+    "route,mode,code,status",
+    [
+        ("cps", "required", 0, "confirmed"),
+        ("legacy", "required", 1, "unconfirmed"),
+        ("legacy", "optional", 0, "unconfirmed"),
+    ],
+)
+def test_map_route_from_profile_to_run_report(
+    monkeypatch, tmp_path, route, mode, code, status
+):
+    port = tmp_path / "uart"
+    port.touch()
+    config = tmp_path / "unit.toml"
+    config.write_text(f'[uploads]\nroute="{route}"\nmode="{mode}"')
+    stats = release_log_stats()
+    for line in (
+        "[CONNECTIVITY] attempt channel=sensors-connectivity seq=1 route=cps",
+        "[CONNECTIVITY] success channel=sensors-connectivity seq=1 route=cps code=202",
+        "[DATALOG] failed reason=rpc_error code=1010",
+    ):
+        stats.upload_stats.append(parse_upload_event(line))
+    patch_cli_capture(monkeypatch, stats)
+    output = tmp_path / "runs"
+    result = CliRunner().invoke(
+        app,
+        [
+            "run",
+            "--port",
+            str(port),
+            "--duration",
+            "60s",
+            "--config",
+            str(config),
+            "--output-dir",
+            str(output),
+        ],
+    )
+    assert result.exit_code == code, result.output
+    run = next(output.iterdir())
+    summary = json.loads((run / "summary.json").read_text())
+    check = summary["upload_health"]["map_check"]
+    assert (check["route"], check["mode"], check["status"]) == (route, mode, status)
+    assert summary["map_sends"]["routes"]["cps"]["accepted"] == 1
+    assert bool(
+        [f for f in summary["findings"] if f["rule"] == "upload_health"]
+    ) == bool(code)
+    report = (run / "report.txt").read_text()
+    assert f"Map check: {route} {mode} {status}" in report
+    assert "RPC 1010 x1" in report
 
 
 def test_run_rejects_missing_serial_port(tmp_path):
@@ -920,6 +973,8 @@ def test_epd_and_runtime_alerts_flow_through_capture_summary_and_report(
     ]
     alerts = [event for event in events if event["type"] == "keyword_alert"]
     assert (run_dir / "serial.log").read_bytes() == b"".join(lines)
+    assert summary["sd_diagnostics"] == {}
+    assert "SD UART" not in report
     assert summary["keyword_alerts_count"] == len(alerts)
     assert result.exit_code == (1 if failure else 0), plain_output(result)
     if failure:
@@ -936,6 +991,143 @@ def test_epd_and_runtime_alerts_flow_through_capture_summary_and_report(
         assert summary["rules"]["failed_checks"] == []
         assert summary["verdict"] == "WARN"  # No startup BUILD in this capture.
         assert "- verdict: WARN" in report
+
+
+@pytest.mark.parametrize("later_write", [False, True])
+def test_sd_diagnostics_preserve_failure_after_remount(
+    monkeypatch, tmp_path, later_write
+):
+    from altruist_tester.serial_logger import capture_raw_serial
+    from tests.test_serial_logger import FakeClock, FakeSerial
+
+    port = tmp_path / "ttyACM0"
+    port.touch()
+    clock = FakeClock()
+    write = (
+        b"[DEBUG] [SDCardLogger] Logged to: : /sensors_data/SCD4x/2026-12-15.csv\r\n"
+    )
+    lines = [
+        write,
+        b"[SUBSYSTEM] error subsystem=sd reason=mkdir_failed\n",
+        write,
+        b"[123] [INFO] [SDCardLogger] Remount: : fs_inaccessible\n",
+        b"[SUBSYSTEM] error subsystem=sd reason=mount_failed\n",
+        b"[234] [INFO] [SDCardLogger] Mounted at Hz : 10000000\n",
+        b"[DEBUG] [SDCardLogger] Data: : 12,34\n",
+        b"[SD][DEV] csv writes (+) : 1\n",
+        b"[898768][W][sd_diskio.cpp:181] sdCommand(): crc error\n",
+        b"[898868][W][sd_diskio.cpp:187] sdCommand(): token error [13] 0x31\n",
+        b"noise " + write,
+        write.rstrip() + b" trailing\n",
+    ]
+    if later_write:
+        lines.append(write)
+
+    def capture(_serial, artifacts, duration_seconds, **kwargs):
+        return capture_raw_serial(
+            FakeSerial(lines, clock), artifacts, duration_seconds, clock=clock
+        )
+
+    patch_cli_capture(monkeypatch, SerialLogStats(lines_read=0, bytes_read=0))
+    monkeypatch.setattr("altruist_tester.cli.capture_raw_serial", capture)
+    output = tmp_path / "runs"
+    result = CliRunner().invoke(
+        app,
+        ["run", "--port", str(port), "--duration", "5s", "--output-dir", str(output)],
+    )
+    assert result.exit_code == 1, plain_output(result)
+    run = next(output.iterdir())
+    summary = json.loads((run / "summary.json").read_text())
+    assert summary["subsystem_health"]["failure_count"] == 2
+    assert summary["sd_diagnostics"] == {
+        "mounts": 1,
+        "remount_attempts": 1,
+        "csv_writes": 3 if later_write else 2,
+        "csv_verified": {},
+        "reported_write_failures": 0,
+        "errors": 2,
+        "last_error_reason": "mount_failed",
+        "last_error_line": 5,
+        "command_errors": 2,
+        "first_command_error_line": 9,
+        "last_csv_line": 13 if later_write else 3,
+        "csv_after_last_error": later_write,
+    }
+    events = [
+        json.loads(line) for line in (run / "events.jsonl").read_text().splitlines()
+    ]
+    sd = [e for e in events if e["type"] == "sd_diagnostic"]
+    assert [e["line_number"] for e in sd] == (
+        [1, 3, 4, 6, 9, 10, 13] if later_write else [1, 3, 4, 6, 9, 10]
+    )
+    assert sd[0]["sensor"] == "SCD4x" and "/sensors_data" not in json.dumps(sd)
+    assert sd[2]["reason"] == "fs_inaccessible"
+    assert sd[3]["frequency_hz"] == 10000000
+    assert [e["line_number"] for e in events if e["type"] == "subsystem_event"] == [
+        2,
+        5,
+    ]
+    report = (run / "report.txt").read_text()
+    assert [sd[4]["reason"], sd[5]["reason"]] == ["crc", "token"]
+    assert "SD command warnings (CRC/token): 2, first at line 9" in report
+    assert "Last SD subsystem error: mount_failed (line 5)" in report
+    observed = "observed" if later_write else "not observed"
+    assert f"CSV write after error: {observed}" in report
+    assert "SD CSV readback unconfirmed" in report
+
+
+@pytest.mark.parametrize("fault", [None, "malformed", "mismatch"])
+def test_sd_readback_verified_events_are_evidence_only(tmp_path, fault):
+    from altruist_tester.rules.subsystems import check_subsystem_health
+    from altruist_tester.serial_logger import capture_raw_serial
+    from tests.test_serial_logger import FakeClock, FakeSerial, _create_artifacts
+
+    clock = FakeClock()
+    verified = b"[SUBSYSTEM] event subsystem=sd reason=csv_verified sensor="
+    lines = [verified + b"SCD4x\r\n"]
+    if fault == "mismatch":
+        lines.append(
+            b"[SUBSYSTEM] error subsystem=sd reason=csv_readback_failed sensor=SCD4x\n"
+        )
+    elif fault == "malformed":
+        lines.append(verified + b"bad/path extra=1\n")
+    lines += [verified + b"SCD4x\n", verified + b"BME680\n"]
+    artifacts = _create_artifacts(tmp_path, duration_input="5s", duration_seconds=5)
+    stats = capture_raw_serial(FakeSerial(lines, clock), artifacts, 5, clock=clock)
+    assert stats.sd_diagnostics["csv_verified"] == {"SCD4x": 2, "BME680": 1}
+    assert stats.sd_diagnostics["csv_writes"] == 0
+    assert len(stats.subsystem_event_records) == len(lines)
+    report = check_subsystem_health(stats.subsystem_event_records)
+    assert report.status == {None: "ok", "malformed": "warn", "mismatch": "fail"}[fault]
+    assert len(report.findings) == int(fault is not None)
+    if fault == "mismatch":
+        assert stats.sd_diagnostics["last_error_reason"] == "csv_readback_failed"
+
+
+def test_sd_failure_delta_preserves_separate_sensor_evidence(tmp_path):
+    from altruist_tester.artifacts import _sd_lines
+    from altruist_tester.serial_logger import capture_raw_serial
+    from tests.test_serial_logger import FakeClock, FakeSerial, _create_artifacts
+
+    clock = FakeClock()
+    lines = [
+        b"[64175] [INFO] [SD][DEV] csv write fails (+): 1\n",
+        b"[SUBSYSTEM] error subsystem=sd reason=csv_reopen_failed sensor=SCD4x\n",
+        b"[124183] [INFO] [SD][DEV] csv write fails (+): 2\n",
+        b"[SUBSYSTEM] event subsystem=sd reason=csv_verified sensor=altruist_urban\n",
+        b"[SUBSYSTEM] event subsystem=sd reason=csv_verified sensor=SCD4x\n",
+    ]
+    artifacts = _create_artifacts(tmp_path)
+    stats = capture_raw_serial(FakeSerial(lines, clock), artifacts, 5, clock=clock)
+    sd = stats.sd_diagnostics
+    assert sd["reported_write_failures"] == 3 and sd["errors"] == 1
+    report = list(_sd_lines(sd, "insight"))
+    assert "SD local CSV readback unconfirmed: BME680" in report
+    assert any("failure deltas total: 3" in text for text in report)
+    assert not list(_sd_lines({}, "urban"))
+    assert list(_sd_lines({}, "insight")) == [
+        "SD local CSV readback unconfirmed: BME680, SCD4x"
+    ]
 
 
 def test_run_rejects_foreign_metrics_as_physical_bme680(monkeypatch, tmp_path):

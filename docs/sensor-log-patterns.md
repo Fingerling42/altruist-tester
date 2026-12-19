@@ -1,24 +1,37 @@
 # Sensor Log Patterns
 
-Full sensor JSON and detailed acceptance/protocol tags require debug. Release
-has operational BUILD/LOG records for support, without sensor values, detailed
-PAYLOAD metadata or periodic HEALTH. LOG operational events/status are not a
-measurement source. Runtime/forced verbosity and Testing cannot enable detailed diagnostics
-in release. BME680/SCD4x snapshots end with a newline.
+Use this reference when interpreting evidence or changing a parser.
+For a test procedure see the [stand runbook](raspberry-pi-24h-runbook.md).
+For the difference between a technical verdict and the operator decision
+see [reading the result](../README.md#reading-the-result).
+
+| Source | What it establishes |
+| --- | --- |
+| [Debug UART v2](#versioned-debug-uart-observations) | The only measurement source for sensor acceptance. Check [settings](#expected-effective-settings), [timing and failure budgets](#events-and-reports). |
+| [Ordinary sensor JSON](#full-sensor-json-snapshot) | Diagnostic extraction only. Repeated snapshots cannot establish fresh readings. |
+| [HEALTH](#health-contract) and [BUILD](#build-contract) | Runtime counters, reset context and firmware identity. Check BOOT separately for production. |
+| [PAYLOAD](#payload-contract) and [Map events](#map-server-selection-and-upload-outcomes) | Transport metadata and route-specific evidence. Sensor values never come from transport bodies. |
+| [Display](#display-recovery) and [SD](#sd-uart-diagnostics) | Device reports of refresh attempts and storage operations. Check the actual panel and card separately. |
+
+Release provides operational BUILD and LOG records. Neither a runtime
+verbosity change nor the testing channel enables acceptance readings.
+Debug BME680 and SCD4x snapshots end with a newline.
 
 BME680 and SCD4x have a minimum 300-second fetch interval. Choose a capture
 window that covers the actual configured interval with a margin.
 
 Use [safe diagnostic extraction](diagnostic-procedures.md#safe-extraction-without-devices)
-for model-facing summaries. It reuses the UART parser but emits only fixed metric
-names/counts and validated identity/status fields; unknown keys, raw_fields,
-credentials and entire matching lines are never summary fields.
+to summarize a log without printing its contents. It reuses the UART parser
+to report known metric names, counts and validated identity and status fields.
+It excludes unknown keys, raw_fields, credentials and entire matching lines.
 
 JSON examples are available in `tests/fixtures/sensor_json_snapshots.log`.
 
 ## Full Sensor JSON Snapshot
 
-Observed serial shape:
+The diagnostic `extract` command can recognize this unversioned shape.
+The `run` and `batch` commands require [UART v2](#versioned-debug-uart-observations)
+for measurements.
 
 ```json
 {"service_data":{"robonomics_address":"...","signal_strength":-38},"BME280":{"humidity":{"value":65.98633,"intl_name":"humidity","units":"%"},"temperature":{"value":25.51055,"intl_name":"temperature","units":"°C"},"pressure":{"value":101069.1,"intl_name":"air pressure","units":"hPa"}},"ICS43434":{"noiseMax":{"value":84,"intl_name":"max noise","units":"dB"},"noiseAvg":{"value":81,"intl_name":"mean noise","units":"dB"}},"SDS":{"P1":{"value":16.33125,"intl_name":"PM10","units":"ppm"},"P2":{"value":7.33125,"intl_name":"PM2.5","units":"ppm"}}}
@@ -83,29 +96,11 @@ Parser guidance:
   finite numeric `value`.
 - Keep sensor and metric names as printed by firmware at this step.
 
-Current Insight BME680 JSON also carries numeric `voc_ppb`, `voc_index`,
-`voc_level`, `voc_spikes_today`, `gas_resistance`, and `gas_baseline`, plus text
-`voc_phrase`. The numeric parser preserves all six and ignores the phrase,
-including preserving `voc_level=-1` and zero gas values for diagnosis. Resistance/baseline
-use Ohm; the qualitative VOC index is not concentration in ppm.
-
-BME680 firmware (`sensors/bmx680i2c_sensor.cpp`) emits integer
-`voc_ppb` 0–10000 with unit `ppb`: a relative MOS/ABC scale, not laboratory
-TVOC. Index 0–100 and level 0–3 derive from that scale; daily counter 0–65535
-is also integer. VOC fields are not mandatory in the Insight presence preset.
-Default range checks fail values outside these bounds and fractional values.
-Level -1 is
-an unavailable-reading sentinel and produces WARN; it is not warmup. No elapsed-time
-warmup inference is possible from partial UART capture.
-
-The four BME680 VOC scale/indicator/counter series need not vary. Constant zero or
-nonzero values pass flatline checks with enough samples; gas resistance and
-baseline retain existing diagnostic checks. Cadence checks still apply to all
-observed series. The daily counter saturates at 65535, resets by the device's
-local date (including time synchronization), and is persisted on SPIFFS. It
-may survive reboot or decrease; the tester does not infer a device day from
-host timestamps or require monotonicity. Runtime reboot checks still apply.
-See [README](../README.md) for the acceptance policy.
+For Insight, the numeric parser preserves `voc_ppb`, `voc_index`,
+`voc_level`, `voc_spikes_today`, `gas_resistance` and `gas_baseline`.
+It ignores the text `voc_phrase`. An extracted sentinel or zero gas value
+can help diagnose a log. The [full gas checks](#bme680-gas-measurements)
+require separate evidence from the driver.
 
 ## Physical sensor presence
 
@@ -117,16 +112,41 @@ acceptance and appear as `missing_sensor_metrics` in `sensor_presence` and in
 the report message. `missing_metrics` lists globally absent metric names;
 `missing_sensor_metrics` lists every unconfirmed physical sensor/metric pair.
 Versioned `_observations` records are the only acceptance measurement source.
-Explicit `expect.metrics` alone accepts measurements from any physical sensor;
-an empty expectation set warns. Source labels do not prove hardware initialization.
-Freshness and deduplication are checked separately.
+In technical captures, `expect.metrics` alone accepts a metric from any
+selected physical sensor. An empty expectation set warns. Acceptance modes
+require the model's sensor presets and explicit settings. The Insight preset
+checks SCD4x CO₂, humidity and temperature plus BME680 temperature, humidity
+and pressure. Full Insight acceptance additionally requires gas enabled.
+
+### Technical checks
+
+The tester applies the following checks to accepted readings and runtime
+evidence. The [full profiles](../README.md#device-profiles) provide working
+examples of each configuration section.
+
+- `[expect]` selects sensor presets and metrics. Presets normalize aliases
+  such as `scd41`, `scd40` and `scd4x`, and metric names such as `P1`
+  (PM10), `P2` (PM2.5), `noiseAvg` and `noiseMax`.
+- `[sensor_ranges.<metric>]` sets finite bounds. `[range_checks]` controls
+  unknown metrics. Pressure above 2000 labeled Pa or hPa is divided by
+  100 before comparison with hPa bounds.
+- `[flatline]` checks distinct values per sensor and metric. Limited
+  variation warns. A flat series reaching `fail_after` fails, except for
+  selected all-zero environmental series and the [VOC exceptions](#bme680-gas-measurements).
+  Distinct measurement identities with equal values count for freshness.
+- Uptime decreases and boot counter increases fail runtime checks. An
+  initial boot count above one alone does not. `[serial]` sets silence
+  thresholds. See also [runtime alerts](#runtime-keyword-alerts).
+- `[log_contract]` controls the startup window. Slow readings have
+  [separate timing limits](#events-and-reports). `[uploads]` controls
+  [Map checks](../README.md#map-checks) independently.
 
 ## Health Contract
 
 Observed serial shape:
 
 ```text
-[HEALTH] uptime=3600 boot=4 heap=219584 rssi=-62 tx=12 errors=0 wifi=1 wifi_errors=0 sensor_errors=0 sd_errors=0 reset_reason=power_on_reset reset_code=1 crash_valid=0 prev_uptime=0 prev_heap=0 last_section_id=0 last_section=Idle/MainLoop
+[HEALTH] uptime=3600 boot=4 heap=219584 rssi=-62 tx=12 errors=0 wifi=1 wifi_errors=0 sensor_errors=0 sd_errors=0 unix_s=1797643600 reset_reason=power_on_reset reset_code=1 crash_valid=0 prev_uptime=0 prev_heap=0 last_section_id=0 last_section=Idle/MainLoop
 ```
 
 Parser guidance:
@@ -139,6 +159,12 @@ Parser guidance:
   missing.
 - Let the UART log contract warn separately when reset context is absent
   from both `[BOOT]` and `[HEALTH]`.
+- `unix_s` reports device wall time in whole Unix seconds (1–10 decimal
+  digits). Retain zero. Missing or invalid values yield null. For a single
+  observed boot counter and at most one BOOT event, `startup.host_minus_device_s`
+  summarizes each whole UTC receipt second minus the corresponding device
+  second, with count, first, last, minimum and maximum. Missing samples are
+  omitted. This evidence is independent of uptime, freshness and power-on.
 
 The `dev_metrics` event type and summary keys `dev_metrics_*` / `last_dev_metrics`
 refer to parsed `[HEALTH]` records containing runtime/link counters and optional
@@ -160,12 +186,21 @@ Parser guidance:
 
 - Store `version`, `channel`, `commit`, `model`, `target`, `language`, and
   `profile` in run summary/report.
+- Debug sends the same BUILD after periodic HEALTH on USB when logging is
+  not muted for Improv. Count identical repeats as build events, never as
+  boots. Keep the first receipt time for the startup window. A late capture
+  can have a known build and `startup.status=boot_missing` together.
 - Treat `channel` as firmware provenance (`stable` or `testing`), not as a
   verbosity switch.
 - Treat `profile` as the build profile (`release` or `debug`). USB sensor
   acceptance requires debug: explicit release, unknown profiles and conflicting
   BUILD identity fields exit 2 before sensor rules. Missing BUILD/profile
-  metadata warns and retains strict debug UART checks; it does not imply release.
+  metadata warns and retains strict debug UART checks. With `--mode`,
+  an explicit non-debug profile stops capture when BUILD arrives. Without
+  a mode the tester checks the profile after recording.
+- A stage PASS requires a 7–40 digit hexadecimal commit. Production also
+  needs a stable or testing channel and `startup.status = power_on`.
+  Only a BOOT matched to HEALTH can confirm the power-on reset.
 
 ## Payload Contract
 
@@ -220,13 +255,55 @@ Map server health GET probes are server-selection diagnostics, not data uploads.
 and `health_check_reasons` in upload summaries/reports. They do not affect upload
 attempts, success rate, failure streaks, or delivery targets. A failed health GET
 followed by a successful POST is one successful upload (100%). Health probes
-alone cannot satisfy an enabled upload check. Real POST/local failures and
-unknown reasons retain the configured required/optional/disabled behavior;
-results sharing a sequence number are not merged across transport attempts.
+alone cannot satisfy an enabled upload check. Local failures before a POST
+attempt are recorded separately from matching HTTP results.
 
 `health_checks` counts parsed structured health events. Current firmware emits
 these events only for failed probes; successful GETs remain in verbose Map logs.
 A zero counter therefore does not mean that no health GET was performed.
+
+`map_sends` adds a separate view of debug CONNECTIVITY events. Routes are
+explicitly marked `route=cps` (protobuf), `route=legacy` (JSON/CSV) or
+`route=shared` (failure before route selection). Match on the unsigned
+32-bit `seq`. For example, the following transaction records one failed
+attempt and one successful attempt for a single send.
+
+```text
+[CONNECTIVITY] attempt channel=sensors-connectivity seq=12 route=cps region=global host=example.host
+[CONNECTIVITY] failed channel=sensors-connectivity seq=12 route=cps final=0 reason=http_error host=example.host code=500
+[CONNECTIVITY] attempt channel=sensors-connectivity seq=12 route=legacy region=global host=backup.host
+[CONNECTIVITY] success channel=sensors-connectivity seq=12 route=legacy region=global host=backup.host code=200
+```
+
+`final=0` means the CPS failure allows fallback. A final failure carries
+`final=1`, including local failures that precede an attempt. A confirmed
+HTTP success requires an attempt on the same route and sequence followed
+by success with code 200–208. The fallback count is a subset of successes.
+Missing or contradictory outcomes leave the sequence incomplete. Untagged
+events and regressed sequence numbers are counted separately. No route is
+inferred from a host, PAYLOAD, PROTO or HTTP status code alone. A route's
+raw event counts can include orphan outcomes. Missing entire sequences
+cannot be reconstructed from this summary.
+
+For each route, `attempt`, `success`, `failure` and `http` describe the raw
+events. `valid_attempts` counts unambiguous attempts, including pending
+attempts. `accepted` counts matched HTTP successes. `success_rate` divides
+accepted by valid attempts and is null without attempts. `pending` counts
+attempts with no outcome. `unpaired` includes local failures without an
+attempt. `ambiguous` counts contradictory sequences on that route, including
+duplicate outcomes, conflicting fields or different reported targets.
+`targets` lists host names and `reasons` counts failure labels.
+
+For Legacy the firmware emits `attempt` before opening the HTTP connection.
+This confirms the start of an attempt even if connection setup fails.
+For CPS the check uses only `accepted`. In the example above Legacy has
+one valid attempt and CPS has zero accepted sends.
+
+For datalog failures with `reason=rpc_error`, the tester counts nonzero
+signed decimal RPC codes (up to ten digits) in `rpc_codes` when present.
+The firmware uses zero when it cannot extract a code. The compact batch
+entry under `datalog` excludes response messages. The counts are diagnostic
+and do not affect acceptance.
 
 ## Runtime keyword alerts
 
@@ -266,9 +343,17 @@ hexadecimal components separated by `-`), model (`urban`/`insight`), sensor,
 snapshot_seq, time_ms, cycle_seq, state, reason, settings, channels and failures.
 Sensor names are BME280/BMP280/BME680/SCD4x/SDS/ICS43434. Context changes during
 capture fail. Snapshot sequence starts at one and advances per sensor even when
-a generated line is lost. cycle_seq counts completed external cycles. The old
-`errors` field is invalid; failed cycles are separate from diagnostic messages.
+a generated line is lost. cycle_seq counts completed external cycles. The
+`errors` field is invalid. Failed cycles are separate from diagnostic messages.
 An explicit `snapshot_overflow` marker fails without salvaging measurements.
+
+`snapshot_counts` groups accepted publications by profile sensor. `first_seq`
+is the first accepted snapshot number in the capture. `received` counts distinct
+accepted snapshots, including state changes. `missed` counts skipped numbers
+between accepted snapshots of the same sensor within one boot. Counts accumulate
+across boots, with a fresh sequence baseline on each boot. Rejected lines can
+overlap these gaps. Neither the unobserved prefix nor the tail contributes to
+`missed`. The sum across sensors equals `missed_snapshots`.
 
 All clocks and counters accept decimal strings or exact JSON integers, never
 booleans or floats. Clocks are monotonic boot milliseconds through 2^42−1,
@@ -348,6 +433,15 @@ firmware revision. Credentials and transport URLs do not belong in settings.
 
 ### Noise evidence
 
+For measured ICS43434, both running dBA aggregates advance with each
+successful I²S block. Their `seq` and `measured_ms` must match
+`main.ok_total` and `main.last_ok_ms`. A failure retains the previous
+successful identities. Pausing for SDS does not consume an attempt.
+Publication is coalesced, so intermediate block identities do not count
+toward `unobserved_updates` for on-update sensors. Missing UART snapshots
+are still tracked by `snapshot_seq`. A counter jump alone cannot yield
+more than one fresh pair of measurements per snapshot.
+
 ICS43434 additionally requires noise with started_ms, successful_blocks_total,
 active_ms_total, last_ok_ms, sds_pause, interval, windows and window_current.
 Successful blocks equal main.ok_total. Active time equals elapsed time since
@@ -363,6 +457,16 @@ open_gap_active_ms. End equals snapshot time. A consecutive snapshot's interval
 starts at the previous snapshot; a snapshot gap cannot be replaced with an
 invented zero interval. Open gaps include time since subsystem start before
 the first success. Repeated completed windows are immutable.
+
+For controlled sound, the same interval also carries `successful_blocks`
+and `level_sum_dba` as a pair. The sum uses each successful block's
+integer dBA level (0–255). Both counters restart after each formed
+snapshot, including a state transition. For consecutive snapshots the
+count must match the change in total successes. After a lost snapshot
+it can only account for part or all of that change. A partial pair,
+inconsistent count or impossible sum violates the contract. Without the
+pair an interval supplies no acoustic response evidence. An empty interval
+has zero sum and no mean. Neither field creates an extra sensor sample.
 
 `windows` holds the two last completed consecutive non-overlapping windows:
 seq, start_ms, end_ms, active_ms=300000, successful_blocks. `window_current`
@@ -393,9 +497,9 @@ coverage WARN. Only counter increases after the accepted baseline spend the
 capture budget. Repeated history is deduplicated. A missing bounded-tail prefix
 keeps its counter delta, but its exact times are never invented.
 
-Slow-metric cadence uses the explicit profile's `measurement_interval_ms` T.
+Slow-metric cadence uses the explicit profile's `measurement_interval_ms` T in seconds.
 Gaps and freshness WARN at >=T+60 seconds and FAIL at >=2T+300 seconds. First
-success WARNs at >=T+60 and FAILs at >=T+300. Host time extends the last age
+success warns at >=T+60 and FAILs at >=T+300. Host time extends the last age
 without a UART snapshot; HEALTH does not refresh sensor evidence. At least
 three distinct successful capture identities per mandatory metric are needed
 for a positive cadence result. One or two give coverage WARN. Historical
@@ -423,6 +527,15 @@ repeated/reentered cycle state cannot renew it. The temporal validator rejects
 a reset open gap without new successful blocks, including across snapshots.
 Noise-window statistics never become metric samples.
 
+The completed run and batch entries include `measurement_coverage.slow`
+per expected sensor/metric, excluding activity-only channels. The reference
+count is floor(duration / configured interval). An early first reading can
+push coverage above 100%. The percentage is null if there is no complete
+period. `measurement_coverage.microphone` counts
+successful and failed blocks after the baseline and reports the lowest
+rate over complete accepted windows, or null without any. An observed reboot
+marks coverage interrupted. These fields do not set additional verdicts.
+
 Known sensor read/init SUBSYSTEM reasons corroborated by accepted v2 evidence
 use the ledger's recovery/budget decision. Unmatched and contract/overflow
 errors retain FAIL. Sensor first-wait windows take precedence over the common
@@ -430,6 +543,119 @@ sensor-sample startup deadline; independent HEALTH/BUILD/BOOT rules remain.
 The profile rejects global `[cadence]` settings; effective intervals are explicit
 per sensor. Delivery checks remain independent of local sensor measurements.
 
+
+### Display recovery
+
+On Insight the debug `[SUBSYSTEM]` records with `subsystem=display`
+describe the following stages of one possible incident.
+
+| Level | Reason | Evidence |
+| --- | --- | --- |
+| error | busy_timeout | A single BUSY wait exceeded 10 seconds, including during initialization or retry |
+| error | epd_stuck | A failed refresh triggered a reset and full refresh retry |
+| event | epd_retry_busy_released | BUSY was low at the end of the retry wait |
+| error | epd_retry_timeout | The retry also timed out |
+
+These are WARN reasons requiring visual review, including a retry seen
+without its start. Counts are per reason. A later BUSY release cannot
+clear a prior timeout or confirm the displayed image.
+
+### SD UART diagnostics
+
+In debug captures, `events.jsonl` records `sd_diagnostic` with a one-based
+`line_number` in `serial.log`. The parser matches complete firmware lines.
+
+| UART source | Action | Detail |
+| --- | --- | --- |
+| INFO `[SDCardLogger] Mounted at Hz` | `mount` | `frequency_hz` |
+| INFO `[SDCardLogger] Remount:` | `remount` | `reason` for the attempt |
+| DEBUG `[SDCardLogger] Logged to:` under `/sensors_data/<sensor>/YYYY-MM-DD.csv` | `csv_write` | `sensor` |
+| `[W][sd_diskio.cpp:…] sdCommand()` CRC or token warning | `command_error` | `reason` of `crc` or `token` |
+
+For `sdCommand()` the Arduino uptime field can contain leading spaces
+(`[%6u]`), including `[ 99999]` just before `[100000]`.
+
+`[SUBSYSTEM] error subsystem=sd` remains a single `subsystem_event` with
+its own line number and existing severity. Only these events count toward
+`sd_diagnostics.errors`. Several command warnings can precede one failure.
+CSV contents and periodic write counters provide no sensor samples or extra
+write events. The write message alone cannot prove durable storage.
+
+The debug writer checks the returned byte count including CRLF. A short
+header write stops the append with `csv_header_write_failed`. A short row
+gives `csv_data_write_failed`. Both increment the CSV failure count and
+`sd_errors`. Even a complete write can fail the separate readback check.
+
+The exact debug line `[SUBSYSTEM] event subsystem=sd reason=csv_verified sensor=SCD4x`
+is a positive subsystem event. The sensor identifier accepts 1–64 ASCII
+letters, digits, underscores or hyphens. The firmware reopened the file and
+matched the newly appended bytes. The event increments the corresponding
+`sd_diagnostics.csv_verified` counter, without adding a warning, a measurement
+or a second write. An error with `reason=csv_readback_failed` retains the SD
+failure even if later rows match. The same applies to `csv_reopen_failed`
+and `csv_header_read_failed` before an append. Malformed confirmations give
+no credit.
+
+An exact line such as `[64175] [INFO] [SD][DEV] csv write fails (+): 2`
+adds the positive unsigned 32-bit delta to `sd_diagnostics.reported_write_failures`.
+This periodic counter can overlap individual errors and its first interval
+can include time before capture. Never add it to `errors`. A positive delta
+alone triggers `HOLD / SD_WRITE_FAILURE_REPORTED` in acceptance modes.
+It adds no write event, technical failure or sensor sample.
+
+`summary.json` and `batch_summary.json` (per device) include `sd_diagnostics`.
+An empty object means no matching evidence. After an SD subsystem error,
+`csv_after_last_error` indicates whether a CSV write was reported later in
+the same capture, in UART order. A mount alone does not qualify. These
+diagnostics cannot establish continuous availability.
+
+### BME680 gas measurements
+
+The full Insight profile requires at least three fresh, valid gas readings.
+Quick and soak also require at least three new VOC calculations. Production
+allows the initial wait described below. An [activity profile](#acquisition-probes-and-limited-activity-profiles)
+can only check the probe.
+
+The firmware uses a relative MOS/ABC scale. `voc_ppb` is reported in ppb
+and does not establish a laboratory TVOC concentration. The default integer
+ranges are 0–10000 for `voc_ppb`, 0–100 for `voc_index`, 0–3 for `voc_level`
+and 0–65535 for `voc_spikes_today`. Fractional and out-of-range values fail
+range checks. A sampled `voc_level=-1` warns that a reading is unavailable.
+It differs from a null estimate before the first calculation.
+
+These four series need no variation once enough samples exist. A daily
+count can saturate, survive reboot or decrease at the device's local day
+boundary. The tester does not infer a day from host time or require a
+monotonic count. Gas resistance and baseline in ohms retain their checks.
+
+After the first acquisition, full debug snapshots include
+`_observations.gas_reading`, for example
+`{"status":176,"resistance":"40000","error":0,"voc":"updated"}`.
+This object excludes probes. Environment and gas each take part once per
+cycle. A successful gas channel requires both status bits 0x20 and 0x10,
+driver error zero, and positive raw resistance matching the measured ohms.
+The resistance, baseline and daily spike count advance with the gas channel.
+Invalid gas leaves those measurements unchanged. An I²C read failure
+affects both channels within the same failed cycle.
+
+The three estimate fields `voc_ppb`, `voc_index` and `voc_level` advance
+together on `updated`. With `warming` or `cooling`, they stay null with
+sequence zero until first calculated. A later pause retains their previous
+values and times in state `waiting`. Neither case creates a new VOC sample.
+Count each observed cycle once within the capture, including failed gas
+cycles as `unavailable`. In `measurement_coverage.gas_readings`, `valid`
+counts fresh successful physical conversions. `updated`, `warming` and
+`cooling` partition those successes. `initial_wait` counts only warming
+and cooling cycles before the first estimate. Cached snapshots contribute
+no additional readings.
+
+In Insight production with at least three valid readings and no unavailable
+cycles, explicit initial waiting can yield cadence status `initial_wait` for
+the three estimates. Their late start or short series alone does not trigger a
+cadence or flatline warning. Missing intermediate data, later stale estimates,
+invalid values and physical failures retain their checks. A gas recovery
+streak counts timely resistance, baseline and spike counter updates
+independently of the estimate.
 
 ### Acquisition probes and limited activity profiles
 
@@ -459,6 +685,23 @@ transferred data; otherwise gas_status is the raw 8-bit status and resistance
 is the raw unsigned resistance. The heater-stable bit is 0x10 and gas-valid bit
 is 0x20. Flags are recorded even when the reading is only activity evidence;
 none of these probes advances gas/VOC/noise measurement identities.
+
+The summary field `sensor_observations.gas_probe` reports physical evidence
+for the current boot. Only the latest attempt of an increased attempt counter
+is classifiable. The first snapshot is a baseline, repeated snapshots add
+nothing, and skipped attempts increment `unseen`. Valid attempts require
+`activity`, positive resistance, zero driver error and both bits (mask 0x30).
+Other status bits are ignored. `invalid` counts reasons. Device times in ms
+identify the latest valid and invalid attempts. A missed attempt, invalid
+reading or interval of at least T+60 s resets the consecutive count.
+
+The diagnostic status is `invalid` for a failed latest attempt, `stale`
+when the last valid attempt is at least 2*T+300 s old including host tail,
+or `valid_after_error` when valid readings resumed. Otherwise unseen attempts,
+gaps between valid probes or age reaching T+60 s indicate `incomplete`.
+Fewer than three valid attempts give `insufficient`. The remaining case is
+`observed`. These are physical observations, independent of the technical
+activity verdict and of the calibrated measurement checks.
 
 A profile may explicitly set `observations.activity_only = ["BME680.gas"]`
 or `["ICS43434.main"]`, or both when both channels are expected. Unique entries

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -11,11 +10,23 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO
 
-from altruist_tester.config import BatchConfig, BatchDeviceConfig
+from altruist_tester.config import (
+    BatchConfig,
+    BatchDeviceConfig,
+    parse_mac,
+    safe_artifact_name,
+)
 from altruist_tester.samples import SensorSample, SensorSampleRecord
 
 ARTIFACT_FILENAMES = ("serial.log", "events.jsonl", "samples.jsonl")
-_RUN_ID_SAFE_RE = re.compile(r"[^A-Za-z0-9_.-]+")
+
+
+def load_summary(path: Path) -> dict[str, Any]:
+    with path.open(encoding="utf-8") as handle:
+        summary = json.load(handle)
+    if not isinstance(summary, dict):
+        raise ValueError(f"{path.name} must contain an object")
+    return summary
 
 
 def utc_now() -> datetime:
@@ -41,16 +52,7 @@ def _format_run_id_time(value: datetime) -> str:
 def device_hint_from_port(port: Path) -> str:
     """Build a filesystem-safe device hint from a serial port path."""
 
-    hint = port.name or "unknown"
-    hint = _RUN_ID_SAFE_RE.sub("-", hint).strip("-_.")
-    return hint or "unknown"
-
-
-def safe_artifact_name(value: str) -> str:
-    """Return a filesystem-safe name for an artifact directory segment."""
-
-    name = _RUN_ID_SAFE_RE.sub("-", value).strip("-_.")
-    return name or "unknown"
+    return safe_artifact_name(port.name)
 
 
 def _format_finding_line(finding: dict[str, Any]) -> str:
@@ -58,6 +60,223 @@ def _format_finding_line(finding: dict[str, Any]) -> str:
     code = str(finding.get("code", "FINDING"))
     message = str(finding.get("message", ""))
     return f"- [{severity}] {code}: {message}"
+
+
+def _acceptance_line(choice: dict[str, Any]) -> str:
+    return (
+        f"Acceptance ({choice['mode']}): {choice['decision']} "
+        f"[{choice['reason']}] - {choice['action']}. No shipping authorization."
+    )
+
+
+def _acceptance_coverage(details: dict[str, Any]) -> Iterator[str]:
+    yield f"Expected: {details['device_model']} {details['expected_mac']}"
+    if details.get("capture_interrupted"):
+        yield "USB interrupted. Only confirmed findings follow."
+        for finding in details["findings"]:
+            yield _format_finding_line(finding)
+    if "verdict" not in details:
+        yield "Incomplete capture. No full-window verdict."
+        return
+    if details["acceptance"]["mode"] == "quick":
+        yield "Short screen only. Production and long-term stability unverified."
+    for name in (
+        "sensor_presence",
+        "sensor_ranges",
+        "sensor_flatlines",
+        "sensor_cadence",
+        "runtime_counters",
+        "serial_silence",
+        "log_contract",
+        "subsystem_health",
+        "upload_health",
+    ):
+        yield f"- {name}: {details[name]['status']}"
+    for item in details["sensor_cadence"]["findings"]:
+        if item["status"] == "initial_wait":
+            yield (
+                f"- {item['sensor']}/{item['metric']}: {item['samples_count']} fresh, "
+                "initial VOC wait allowed for production"
+            )
+            continue
+        yield (
+            f"- {item['sensor']}/{item['metric']}: {item['samples_count']} fresh, "
+            f"cadence {item['status']} (minimum 3 for positive cadence)"
+        )
+    for pair in details["sensor_observations"].get("activity_only", []):
+        yield f"- {pair}: activity only, measurements unverified"
+    yield "Check separately: SD contents if fitted, local Wi-Fi, controls and release."
+
+
+def _map_lines(sends: dict | None, check: dict | None) -> Iterator[str]:
+    if check:
+        counts = (
+            f", {check['evidence']}={check['count']}" if "evidence" in check else ""
+        )
+        yield (
+            f"Map check: {check['route']} {check['mode']} {check['status']} "
+            f"({check['reason']}{counts})"
+        )
+    if not sends:
+        return
+    if sends["routes"]:
+        yield (
+            f"Map sequences: {sends['successes']} HTTP successes "
+            f"({sends['fallback_successes']} via fallback), "
+            f"{sends['failures']} failed, "
+            f"{sends['incomplete']} incomplete. Map visibility unverified."
+        )
+    for route, row in sorted(sends["routes"].items()):
+        yield (
+            f"Map {route}: {row['attempt']} attempts, {row['success']} successes, "
+            f"{row['failure']} failures, HTTP {row['http'] or 'n/a'}"
+        )
+        rate = row["success_rate"]
+        percentage = "n/a" if rate is None else f"{rate:.1%}"
+        yield (
+            f"  Matched HTTP successes: {row['accepted']}/{row['valid_attempts']} "
+            f"({percentage}), pending={row['pending']}, "
+            f"unpaired={row['unpaired']}, ambiguous={row['ambiguous']}, "
+            f"targets={row['targets']}, reasons={row['reasons']}"
+        )
+    if sends["unclassified_events"]:
+        yield f"Unclassified Map events: {sends['unclassified_events']}"
+
+
+def _rpc_line(channel: dict) -> str:
+    codes = channel.get("rpc_codes", {})
+    return " ".join(f"RPC {code} x{count}" for code, count in sorted(codes.items()))
+
+
+def _startup_line(startup: dict) -> str:
+    line = (
+        f"Startup: {startup['status']}, BOOT {startup['boot']}, "
+        f"reset {startup['reset_reason']} ({startup['reset_code']}), "
+        f"first HEALTH uptime (s) {startup['first_uptime_sec']}"
+    )
+    if clock := startup.get("host_minus_device_s"):
+        line += (
+            f", host receipt minus device (s): first={clock['first']}, "
+            f"last={clock['last']}, range={clock['min']}..{clock['max']} "
+            f"({clock['count']} HEALTH)"
+        )
+    return line
+
+
+def _measurement_lines(coverage: dict | None) -> Iterator[str]:
+    if not coverage:
+        return
+    if sound := coverage.get("sound"):
+        yield (
+            f"Urban sound: {sound['status']}, "
+            f"{sound['start_utc']} to {sound['stop_utc']}, "
+            f"minimum rise {sound['min_rise_db']:g} dB"
+        )
+        for phase, count in sound["intervals"].items():
+            value = sound["median_dba"].get(phase)
+            level = "unavailable" if value is None else f"{value:.2f} dBA"
+            yield f"  {phase}: {count} intervals, median {level}"
+    if coverage.get("interrupted"):
+        yield "Measurement coverage unavailable across device reboots."
+        return
+    if gas := coverage.get("gas_readings"):
+        yield (
+            f"BME680 gas cycles: valid={gas['valid']}, "
+            f"VOC calculated={gas['updated']}, "
+            f"warming={gas['warming']}, cooling={gas['cooling']}, "
+            f"unavailable={gas['unavailable']} "
+            f"(initial wait within warming/cooling={gas['initial_wait']})"
+        )
+    for channel, row in coverage.get("recovery", {}).items():
+        reasons = ", ".join(row["reasons"]) or "unknown"
+        streak = row["timely_streak"]
+        recovered = row["recovered_ms"]
+        yield (
+            f"{channel}: {row['failed']} failed cycle(s) ({reasons}, "
+            f"{row['missing_reasons']} unseen), last at {row['last_failed_ms']} ms, "
+            + (
+                f"recovery at {recovered} ms"
+                if recovered is not None
+                else "recovery unconfirmed"
+            )
+            + (f", {streak} consecutive timely readings" if streak is not None else "")
+        )
+    groups = {}
+    for name, row in coverage.get("slow", {}).items():
+        sensor, metric = name.split(".", 1)
+        key = sensor, row["fresh"], row["nominal"], row["percent"]
+        groups.setdefault(key, []).append(metric)
+    for (sensor, fresh, nominal, percent), names in groups.items():
+        ratio = f"{fresh}/{nominal} ({percent:g}%)" if nominal else f"{fresh} (n/a)"
+        yield f"{sensor} {', '.join(names)}: {ratio} fresh per metric vs nominal"
+    if mic := coverage.get("microphone"):
+        hz = mic["min_rate_hz"]
+        rate = f"{hz:.2f} Hz" if hz is not None else "unverified"
+        yield (
+            f"ICS43434 after baseline: {mic['blocks']} good blocks, "
+            f"{mic['failed']} failed, {mic['windows']} full windows, min rate {rate}"
+        )
+
+
+def _gas_lines(gas: dict | None) -> Iterator[str]:
+    if gas:
+        yield (
+            f"BME680 gas after baseline: {gas['status']} "
+            f"({gas['valid']} valid, {sum(gas['invalid'].values())} invalid, "
+            f"{gas['unseen']} unseen, {gas['consecutive_valid']} valid in a row)"
+        )
+        yield f"Invalid attempts: {gas['invalid'] or 'none'}"
+        yield (
+            f"Longest observed gap: {gas['max_gap_seconds']:g}s. "
+            "Physical probes only. VOC accuracy and readiness unverified."
+        )
+
+
+def _sd_lines(sd: object, model: object) -> Iterator[str]:
+    if model == "insight":
+        verified = sd.get("csv_verified", {}) if isinstance(sd, dict) else {}
+        missing = [name for name in ("BME680", "SCD4x") if not verified.get(name)]
+        if missing:
+            yield "SD local CSV readback unconfirmed: " + ", ".join(missing)
+    if not isinstance(sd, dict) or not sd:
+        return
+    yield (
+        f"SD UART: mounts={sd.get('mounts')}, "
+        f"remount attempts={sd.get('remount_attempts')}, "
+        f"CSV writes={sd.get('csv_writes')}, subsystem errors={sd.get('errors')}"
+    )
+    if verified := sd.get("csv_verified"):
+        counts = ", ".join(
+            f"{name}={count}" for name, count in sorted(verified.items())
+        )
+        yield f"SD CSV readback verified: {counts}"
+    elif sd.get("csv_writes"):
+        yield "SD CSV readback unconfirmed"
+    if count := sd.get("reported_write_failures"):
+        yield f"SD CSV failure deltas total: {count} (may overlap subsystem errors)"
+    if sd.get("first_command_error_line"):
+        yield (
+            f"SD command warnings (CRC/token): {sd.get('command_errors')}, "
+            f"first at line {sd['first_command_error_line']}"
+        )
+    if sd.get("last_error_line"):
+        after = "observed" if sd.get("csv_after_last_error") else "not observed"
+        yield (
+            f"Last SD subsystem error: {sd.get('last_error_reason')} "
+            f"(line {sd['last_error_line']}), "
+            f"CSV write after error: {after}"
+        )
+
+
+def _snapshot_lines(counts: object) -> Iterator[str]:
+    if not isinstance(counts, dict):
+        return
+    for sensor, values in sorted(counts.items()):
+        if isinstance(values, dict):
+            yield (
+                f"{sensor} UART snapshots: {values.get('received')} received, "
+                f"{values.get('missed')} missed, first seq {values.get('first_seq')}"
+            )
 
 
 def _format_last_dev_metrics(metrics: dict[str, Any]) -> str:
@@ -130,6 +349,14 @@ def _append_final_report_details(lines: list[str], details: dict[str, Any]) -> N
     last_metrics_text = _format_last_dev_metrics(details.get("last_dev_metrics") or {})
     last_metrics = details.get("last_dev_metrics") or {}
     boot_reset = details.get("boot_reset") or {}
+    if startup := details.get("startup"):
+        lines.append(_startup_line(startup))
+    lines.extend(
+        _map_lines(
+            details.get("map_sends"),
+            (details.get("upload_health") or {}).get("map_check"),
+        )
+    )
     if isinstance(boot_reset, dict):
         last_boot = boot_reset.get("last_boot_event")
         last_boot_context = last_boot if isinstance(last_boot, dict) else {}
@@ -195,6 +422,8 @@ def _append_final_report_details(lines: list[str], details: dict[str, Any]) -> N
     subsystem_health = details.get("subsystem_health")
     observations = details.get("sensor_observations")
     if isinstance(observations, dict):
+        lines.extend(_measurement_lines(details.get("measurement_coverage")))
+        lines.extend(_gas_lines(observations.get("gas_probe")))
         lines.extend(
             [
                 "",
@@ -202,6 +431,10 @@ def _append_final_report_details(lines: list[str], details: dict[str, Any]) -> N
                 "",
                 f"- source: {observations.get('source')}",
                 f"- valid snapshots: {observations.get('snapshots', 0)}",
+                *(
+                    f"- {line}"
+                    for line in _snapshot_lines(observations.get("snapshot_counts"))
+                ),
                 "- issues: " + json.dumps(observations.get("issues", {})),
                 "",
                 "```json",
@@ -214,6 +447,7 @@ def _append_final_report_details(lines: list[str], details: dict[str, Any]) -> N
                             "expected_settings",
                             "activity_only",
                             "probe_baselines",
+                            "gas_probe",
                             "profile_rules",
                             "profile_error",
                             "sensors",
@@ -298,6 +532,12 @@ def _append_final_report_details(lines: list[str], details: dict[str, Any]) -> N
                 f"{subsystem_health.get('warning_count')} warnings)",
             ]
         )
+    lines.extend(
+        f"- {line}"
+        for line in _sd_lines(
+            details.get("sd_diagnostics"), details.get("device_model")
+        )
+    )
     if isinstance(payload_observations, dict):
         by_channel = payload_observations.get("payload_observations_by_channel")
         channels = (
@@ -323,7 +563,12 @@ def _append_final_report_details(lines: list[str], details: dict[str, Any]) -> N
             ]
         )
     if isinstance(upload_health, dict):
-        lines.extend(["", "Uploads:"])
+        lines.extend(
+            [
+                "",
+                "Upload diagnostics:" if upload_health.get("map_check") else "Uploads:",
+            ]
+        )
         channels = upload_health.get("channels")
         if isinstance(channels, dict):
             for channel_name in sorted(channels):
@@ -344,6 +589,8 @@ def _append_final_report_details(lines: list[str], details: dict[str, Any]) -> N
                     f"success_rate={success_rate_text}, "
                     f"health_checks={channel.get('health_checks', 0)})"
                 )
+                if rpc := _rpc_line(channel):
+                    lines.append(f"  {rpc}")
 
 
 @dataclass(slots=True)
@@ -363,6 +610,9 @@ class RunArtifacts:
     duration_input: str
     duration_seconds: int
     device_identity: dict[str, Any] | None = None
+    mode: str | None = None
+    expected_mac: str | None = None
+    device_model: str | None = None
     serial_log: Path = field(init=False)
     events_jsonl: Path = field(init=False)
     samples_jsonl: Path = field(init=False)
@@ -458,6 +708,15 @@ class RunArtifacts:
             "baud": self.baud,
             "duration": self.duration_input,
             "duration_sec": self.duration_seconds,
+            **(
+                {
+                    "mode": self.mode,
+                    "expected_mac": self.expected_mac,
+                    "device_model": self.device_model,
+                }
+                if self.mode
+                else {}
+            ),
             "artifacts": {
                 "serial_log": str(self.serial_log),
                 "events_jsonl": str(self.events_jsonl),
@@ -511,6 +770,11 @@ class RunArtifacts:
                 f"Duration: {self.duration_input} ({self.duration_seconds}s)",
             ]
         )
+        if self.mode:
+            lines.append(f"Mode: {self.mode}")
+        if details and details.get("acceptance"):
+            lines.append(_acceptance_line(details["acceptance"]))
+            lines.extend(_acceptance_coverage(details))
         if message is not None:
             lines.extend(["", message])
         if details is not None:
@@ -602,6 +866,11 @@ def _batch_device_summary(device_artifacts: BatchDeviceArtifacts) -> dict[str, A
     return {
         "slot": device.slot,
         "slot_dir": str(device_artifacts.output_dir),
+        **(
+            {"expected_mac": parse_mac(device.expected_mac)}
+            if device.expected_mac
+            else {}
+        ),
         "port": str(device.port),
         "model": device.model,
         "config": str(device.effective_config) if device.effective_config else None,
@@ -627,6 +896,12 @@ def _write_batch_summary(
         "started_at": format_timestamp(artifacts.started_at),
         "duration": artifacts.config.duration_input,
         "duration_sec": artifacts.config.duration_seconds,
+        **({"mode": artifacts.config.mode} if artifacts.config.mode else {}),
+        **(
+            {"sound": artifacts.config.sound.schedule()}
+            if artifacts.config.sound
+            else {}
+        ),
         "baud": artifacts.config.baud,
         "output_dir": str(artifacts.config.output_dir),
         "device_config": (
@@ -648,6 +923,8 @@ def _write_batch_summary(
         summary["finished_at"] = format_timestamp(finished_at)
     if message is not None:
         summary["message"] = message
+    if artifacts.config.previous_batch:
+        summary["previous_batch"] = str(artifacts.config.previous_batch)
     if worker_results:
         summary["workers"] = list(worker_results)
     if device_results:
@@ -662,7 +939,9 @@ def _write_batch_summary(
 
 def _batch_report_device_line(device: dict[str, Any]) -> str:
     identity = device.get("device_id") or device.get("mac") or "unknown-device"
-    verdict = device.get("verdict") or "unknown"
+    verdict = (
+        "ERROR" if device.get("summary_error") else device.get("verdict") or "unknown"
+    )
     findings_count = device.get("findings_count")
     findings_text = (
         f"{findings_count} findings" if findings_count is not None else "n/a"
@@ -685,6 +964,8 @@ def _append_batch_report_device_details(
             f"  report: {device.get('report_txt') or 'unknown'}",
         ]
     )
+    if choice := device.get("acceptance"):
+        lines.append("  " + _acceptance_line(choice))
     usb_serial = device.get("usb_serial")
     by_id = device.get("by_id")
     by_path = device.get("by_path")
@@ -713,6 +994,28 @@ def _append_batch_report_device_details(
             source = conflict.get("source") or "unknown"
             device_id = conflict.get("device_id") or "unknown"
             lines.append(f"    - {source}: {device_id}")
+    if startup := device.get("startup"):
+        lines.append(f"  {_startup_line(startup)}")
+    lines.extend(
+        f"  {line}"
+        for line in _map_lines(device.get("map_sends"), device.get("map_check"))
+    )
+    if datalog := device.get("datalog"):
+        lines.append(
+            f"  Datalog: {datalog.get('attempts')} attempts, "
+            f"{datalog.get('successes')} successes, {datalog.get('failures')} failures"
+        )
+        if rpc := _rpc_line(datalog):
+            lines.append(f"  {rpc}")
+    lines.extend(f"  {line}" for line in _snapshot_lines(device.get("snapshot_counts")))
+    lines.extend(
+        f"  {line}" for line in _measurement_lines(device.get("measurement_coverage"))
+    )
+    lines.extend(f"  {line}" for line in _gas_lines(device.get("gas_probe")))
+    lines.extend(
+        f"  {line}"
+        for line in _sd_lines(device.get("sd_diagnostics"), device.get("model"))
+    )
     failed_checks = device.get("failed_checks")
     if isinstance(failed_checks, list) and failed_checks:
         checks = ", ".join(str(check) for check in failed_checks)
@@ -761,6 +1064,13 @@ def _write_batch_report(
             f"Output dir: {artifacts.config.output_dir}",
         ]
     )
+    if artifacts.config.mode:
+        lines.append(f"Mode: {artifacts.config.mode}")
+    if artifacts.config.previous_batch:
+        lines.append(f"Previous batch: {artifacts.config.previous_batch}")
+        lines.append(
+            "Only SENSOR_RECOVERY_CLEARED closes a single recovered sensor incident."
+        )
     if message is not None:
         lines.extend(["", message])
     if aggregate is not None:
@@ -775,6 +1085,9 @@ def _write_batch_report(
                 f"{aggregate.get('devices_failed')} fail",
             ]
         )
+    if aggregate and aggregate.get("acceptance_counts"):
+        counts = aggregate["acceptance_counts"]
+        lines.append("Acceptance: " + ", ".join(f"{n} {k}" for k, n in counts.items()))
     lines.extend(["", "Devices:"])
     if aggregate is not None and isinstance(aggregate.get("devices"), list):
         for device in aggregate["devices"]:
@@ -876,6 +1189,9 @@ def create_run_artifacts(
     duration_seconds: int,
     device_identity: dict[str, Any] | None = None,
     started_at: datetime | None = None,
+    mode: str | None = None,
+    expected_mac: str | None = None,
+    device_model: str | None = None,
 ) -> RunArtifacts:
     """Create and initialize the artifact directory for one run.
 
@@ -895,6 +1211,9 @@ def create_run_artifacts(
     run_dir.mkdir(parents=True)
     artifacts = RunArtifacts(
         run_id=run_dir.name,
+        mode=mode,
+        expected_mac=expected_mac,
+        device_model=device_model,
         run_dir=run_dir,
         started_at=started_at,
         port=port,

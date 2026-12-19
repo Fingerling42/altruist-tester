@@ -58,18 +58,9 @@ silence_fail_after = "10m"
 startup_window = "10m"
 
 [uploads]
-connectivity = "optional"
-datalog = "optional"
-
-[uploads.connectivity_thresholds]
-min_successes = 1
-min_success_rate = 0.8
-max_consecutive_failures = 5
-
-[uploads.datalog_thresholds]
-min_successes = 1
-min_success_rate = 0.8
-max_consecutive_failures = 3
+# Match the configured device route. Legacy needs a POST attempt, CPS a matched HTTP success.
+route = "legacy" # legacy | cps
+mode = "optional" # required | optional | disabled
 
 # Select the firmware contract and set effective values before capture.
 # These examples assume send=30000 ms, SDS=300000 ms and enabled gas on Insight.

@@ -7,7 +7,7 @@ from datetime import datetime
 
 from altruist_tester.rules.cadence import SensorCadenceFinding, SensorCadenceReport
 from altruist_tester.rules.presence import canonical_metric_name
-from altruist_tester.sensor_contract import metric_channel
+from altruist_tester.sensor_contract import METRICS, VOC_ESTIMATES, metric_channel
 
 DAY_MS = 86400000
 
@@ -78,6 +78,36 @@ class SensorAcceptanceLedger:
         # A first receipt only estimates device time at capture start. Failures
         # on/after that boundary are uncertain until a counter baseline exists.
         estimated_start = state["estimated_start_ms"]
+        if "gas_reading" in snapshot:
+            gas = snapshot["channels"]["gas"]
+            last = max(gas["last_ok_ms"] or 0, gas["last_failed_ms"] or 0)
+            if last >= estimated_start and (
+                not previous or previous["cycle_seq"] < snapshot["cycle_seq"]
+            ):
+                counts = state.setdefault(
+                    "gas_readings",
+                    dict(
+                        valid=0,
+                        updated=0,
+                        warming=0,
+                        cooling=0,
+                        unavailable=0,
+                        initial_wait=0,
+                    ),
+                )
+                result = (
+                    snapshot["gas_reading"]["voc"]
+                    if gas["state"] == "ok"
+                    else "unavailable"
+                )
+                counts[result] += 1
+                if gas["state"] == "ok":
+                    counts["valid"] += 1
+                if result in {"warming", "cooling"} and any(
+                    m["metric"] == "voc_ppb" and not m["seq"]
+                    for m in snapshot["metrics"]
+                ):
+                    counts["initial_wait"] += 1
         for name, channel in snapshot["channels"].items():
             if f"{sensor}.{name}" in self.activity_only:
                 continue
@@ -130,6 +160,8 @@ class SensorAcceptanceLedger:
                     if r["seq"] >= previous["failures"]["next_seq"]
                     and name in r["channels"]
                 ]
+                if ledger["capture_failed"]:
+                    self._recovery(ledger, name, snapshot, previous, delta, records)
                 times = ledger["recent_failure_ms"]
                 for record in records:
                     at = record["at_ms"]
@@ -169,17 +201,24 @@ class SensorAcceptanceLedger:
                     f"{prefix}: at least two failed cycles within rolling 24h; "
                     "failure retained",
                 )
-            elif ledger["capture_failed"]:
+            elif ledger["capture_failed"] and channel["state"] == "ok":
                 self.note(
                     (key, name, "cycles"),
                     "warn",
                     "SENSOR_READ_RECOVERED",
                     f"{prefix}: {ledger['capture_failed']} capture failed cycle(s); "
-                    "recovery required",
+                    "subsequent success observed",
                 )
             # Init failures do not invent measurement cycles, but their observed
             # recovery still cannot erase the diagnostic history.
             if channel["state"] == "error":
+                if not any(
+                    name in r["channels"]
+                    and r["reason"] == channel["reason"]
+                    and r["at_ms"] == channel["last_failed_ms"]
+                    for r in snapshot["failures"]["recent"]
+                ):
+                    ledger["unattributed_error"] = True
                 self.note(
                     (key, name, "observed_error"),
                     "warn",
@@ -208,13 +247,28 @@ class SensorAcceptanceLedger:
                     ),
                 )
                 measured = item["measured_ms"]
+                channel = snapshot["channels"][metric_channel(sensor, item["metric"])]
+                failed_at = channel["last_failed_ms"]
+                limit = snapshot["settings"]["measurement_interval_ms"] + 60000
                 if measured is not None:
                     age = (now - measured) / 1000
                     metric["max_gap_seconds"] = max(metric["max_gap_seconds"], age)
+                    if now - measured >= limit and not (
+                        failed_at is not None
+                        and measured < failed_at < measured + limit
+                        and now - failed_at < limit
+                    ):
+                        metric["independent_gap"] = True
                 if item["seq"] > metric["last_seq"]:
                     old = metric["last_measured_ms"]
                     if old is not None:
                         if item["seq"] == metric["last_seq"] + 1:
+                            if measured - old >= limit and not (
+                                failed_at is not None
+                                and old < failed_at < old + limit
+                                and 0 < measured - failed_at < limit
+                            ):
+                                metric["independent_gap"] = True
                             metric["max_gap_seconds"] = max(
                                 metric["max_gap_seconds"], (measured - old) / 1000
                             )
@@ -234,9 +288,66 @@ class SensorAcceptanceLedger:
         state["received_ts"] = received.isoformat()
         state["elapsed_seconds"] = since_start
 
+    @staticmethod
+    def _recovery(ledger, name, snapshot, previous, delta, records):
+        sensor = snapshot["sensor"]
+        channel = snapshot["channels"][name]
+        prior = previous["channels"][name]
+        if delta:
+            prior_evidence = ledger.get("recovery", {})
+            ledger["recovery"] = {
+                "failed": ledger["capture_failed"],
+                "last_failed_ms": channel["last_failed_ms"],
+                "reasons": sorted(
+                    set(prior_evidence.get("reasons", []))
+                    | {r["reason"] for r in records}
+                ),
+                "missing_reasons": prior_evidence.get("missing_reasons", 0)
+                + delta
+                - len(records),
+                "timely_streak": None if sensor == "ICS43434" else 0,
+            }
+        evidence = ledger["recovery"]
+        recovery = channel["last_recovered_ms"]
+        evidence["recovered_ms"] = (
+            recovery
+            if recovery is not None and recovery > channel["last_failed_ms"]
+            else None
+        )
+        if sensor == "ICS43434":
+            return
+        if channel["state"] != "ok":
+            evidence["timely_streak"] = 0
+            return
+        successes = channel["ok_total"] - prior["ok_total"]
+        if not successes:
+            return
+        measured = channel["last_ok_ms"]
+        start = max(prior["last_ok_ms"] or 0, channel["last_failed_ms"])
+        limit = snapshot["settings"]["measurement_interval_ms"] + 60000
+        # A counter jump alone cannot prove the timing of intermediate readings.
+        old = {m["metric"]: m["seq"] for m in previous["metrics"]}
+        timely = (
+            successes == 1
+            and 0 < measured - start < limit
+            and snapshot["time_ms"] - measured < limit
+            and all(
+                m["state"] == "ok"
+                and m["measured_ms"] == measured
+                and old.get(m["metric"]) == m["seq"] - 1
+                for m in snapshot["metrics"]
+                if metric_channel(sensor, m["metric"]) == name
+                and not ("gas_reading" in snapshot and m["metric"] in VOC_ESTIMATES)
+            )
+        )
+        evidence["timely_streak"] = evidence["timely_streak"] + 1 if timely else 0
+
     def _noise(self, snapshot: dict, state: dict, key: tuple, first: bool) -> None:
         noise = snapshot["noise"]
         baseline = state["baseline_ms"]
+        if first:
+            state["baseline_blocks"] = noise["successful_blocks_total"]
+            state["min_rate_hz"] = None
         for window in noise["windows"]:
             if window["seq"] <= state["last_window_seq"]:
                 continue
@@ -245,6 +356,8 @@ class SensorAcceptanceLedger:
                 continue
             state["full_noise_windows"] += 1
             hz = window["successful_blocks"] / 300
+            if state["min_rate_hz"] is None or hz < state["min_rate_hz"]:
+                state["min_rate_hz"] = hz
             if hz < 2:
                 self.note(
                     (key, "rate"),
@@ -341,8 +454,63 @@ def acceptance_findings(report: dict, reference_time: datetime | None) -> list[d
     return findings
 
 
+def measurement_coverage(report: dict, duration_seconds: int) -> dict:
+    """Compare fresh slow readings with nominal periods, independently of verdict."""
+    settings = report.get("expected_settings") or {}
+    states = {s["sensor"]: s for s in report.get("acceptance", {}).get("sensors", [])}
+    if report.get("issues", {}).get("reboot"):
+        # A combined percentage would silently stitch two different boots.
+        return {"interrupted": True}
+    activity = report.get("activity_only", [])
+    slow = {}
+    for sensor, config in settings.items():
+        if sensor == "ICS43434":
+            continue
+        interval = config["measurement_interval_ms"]
+        expected = duration_seconds * 1000 // interval
+        metrics = states.get(sensor, {}).get("metrics", {})
+        for name in sorted(METRICS[sensor]):
+            channel = metric_channel(sensor, name)
+            if channel == "gas" and (
+                not config["gas_enabled"] or "BME680.gas" in activity
+            ):
+                continue
+            count = metrics.get(name, {}).get("successes", 0)
+            slow[f"{sensor}.{name}"] = {
+                "fresh": count,
+                "nominal": expected,
+                "percent": round(100 * count / expected, 1) if expected else None,
+            }
+    result = {"slow": slow}
+    if gas := states.get("BME680", {}).get("gas_readings"):
+        result["gas_readings"] = gas
+    recovery = {
+        f"{sensor}.{name}": channel["recovery"]
+        for sensor, state in states.items()
+        for name, channel in state["channels"].items()
+        if "recovery" in channel
+    }
+    if recovery:
+        result["recovery"] = recovery
+    state = states.get("ICS43434")
+    if state and "baseline_blocks" in state and "ICS43434.main" not in activity:
+        mic = next(s for s in report["sensors"] if s["sensor"] == "ICS43434")
+        if "probes" not in mic:
+            result["microphone"] = {
+                "blocks": mic["noise"]["successful_blocks_total"]
+                - state["baseline_blocks"],
+                "windows": state["full_noise_windows"],
+                "min_rate_hz": state["min_rate_hz"],
+                "failed": state["channels"]["main"]["capture_failed"],
+            }
+    return result
+
+
 def check_observation_cadence(
-    report: dict, reference_time: datetime | None
+    report: dict,
+    reference_time: datetime | None,
+    *,
+    allow_initial_voc_wait: bool = False,
 ) -> SensorCadenceReport:
     findings = []
     latest = {(m["sensor"], m["metric"]): m for m in report.get("latest", [])}
@@ -363,6 +531,14 @@ def check_observation_cadence(
         interval = settings["measurement_interval_ms"] / 1000
         warn, fail = interval + 60, 2 * interval + 300
         tail = elapsed(reference_time, state["received_ts"])
+        gas = state.get("gas_readings", {})
+        initial_wait = (
+            allow_initial_voc_wait
+            and sensor == "BME680"
+            and gas.get("valid", 0) >= 3
+            and gas["initial_wait"] > 0
+            and not gas["unavailable"]
+        )
         for name, metric in state["metrics"].items():
             item = latest[sensor, name]
             age = item["age_seconds"]
@@ -371,24 +547,25 @@ def check_observation_cadence(
             first_wait = metric["first_wait_seconds"]
             if first_wait is None:
                 first_wait = state["elapsed_seconds"] + tail
-            status = (
-                "fail"
-                if gap >= fail or first_wait >= interval + 300
-                else "warn"
-                if (
-                    gap >= warn
-                    or first_wait >= warn
-                    or metric["successes"] < 3
-                    or metric["unobserved_intervals"]
-                )
-                else "ok"
-            )
+            # Only the time before the first estimate is exempt. Once measured,
+            # an overdue, cached or skipped estimate still needs investigation.
+            defer_first = initial_wait and name in VOC_ESTIMATES
+            if gap >= fail or (not defer_first and first_wait >= interval + 300):
+                status = "fail"
+            elif gap >= warn or metric["unobserved_intervals"]:
+                status = "warn"
+            elif first_wait >= warn or metric["successes"] < 3:
+                status = "initial_wait" if defer_first else "warn"
+            else:
+                status = "ok"
             message = (
                 f"{sensor}/{name}: {metric['successes']} capture measurements; "
                 f"first wait {first_wait:g}s (WARN {warn:g}, FAIL {interval + 300:g}); "
                 f"max gap/age {gap:g}s (WARN {warn:g}, FAIL {fail:g})"
             )
-            if metric["successes"] < 3:
+            if status == "initial_wait":
+                message += "; initial VOC wait allowed with verified gas readings"
+            elif metric["successes"] < 3:
                 message += (
                     "; coverage incomplete: at least three measurements "
                     "required for cadence"

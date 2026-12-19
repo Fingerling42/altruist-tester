@@ -4,7 +4,13 @@ import json
 import os
 from pathlib import Path
 
-from altruist_tester.config import ConfigError, load_tester_config, parse_mac
+from altruist_tester.config import (
+    ConfigError,
+    capture_window,
+    load_tester_config,
+    parse_mac,
+    validate_acceptance_profile,
+)
 from altruist_tester.identity import (
     DeviceIdentity,
     detect_device_identity,
@@ -18,7 +24,8 @@ def generate_batch_toml(
     groups: list[tuple[str, list[str], Path | None]],
     *,
     destination: Path,
-    duration: str,
+    duration: str | None,
+    mode: str | None = None,
     port_template: str | None,
     port_infos: list[SerialPortInfo],
     baud: int = 115200,
@@ -27,8 +34,10 @@ def generate_batch_toml(
     """Resolve connected USB identities or require an explicit pending path."""
     if not isinstance(baud, int) or isinstance(baud, bool) or baud <= 0:
         raise ConfigError("batch.baud must be a positive integer")
+    duration, _ = capture_window(mode, duration)
     lines = [
         "[batch]",
+        *([f"mode = {json.dumps(mode)}"] if mode else []),
         f"duration = {json.dumps(duration, ensure_ascii=False)}",
         f"baud = {baud}",
         f"output_dir = {json.dumps(str(output_dir), ensure_ascii=False)}",
@@ -44,7 +53,9 @@ def generate_batch_toml(
             continue
         if profile is None:
             raise ConfigError(f"--{model}-profile is required for {model} MACs")
-        load_tester_config(profile)
+        selected = load_tester_config(profile)
+        if mode:
+            validate_acceptance_profile(model, selected)
         macs = sorted(parse_mac(value) for value in values)
         for device_id in macs:
             if device_id in seen_macs:

@@ -9,6 +9,10 @@ from typing import Any
 
 MAX_CLOCK = 2**42 - 1
 MAX_COUNTER = 2**53 - 1
+GAS_VALID = 0x20
+HEATER_STABLE = 0x10
+GAS_FLAGS = GAS_VALID | HEATER_STABLE
+VOC_ESTIMATES = {"voc_ppb", "voc_index", "voc_level"}
 STATES = {"never", "warming", "waiting", "ok", "error"}
 METRICS = {
     "BME280": {"temperature", "humidity", "pressure"},
@@ -319,11 +323,89 @@ def parse_contract(line: str) -> dict | None:
     result["metrics"] = samples
     if "probes" in meta:
         result["probes"] = _probes(meta["probes"], result)
+    if "gas_reading" in meta:
+        result["gas_reading"] = _gas_reading(meta["gas_reading"], result)
     if sensor == "ICS43434":
         result["noise"] = _noise(meta.get("noise"), result)
+        main = parsed_channels["main"]
+        require(
+            all(
+                item["seq"] == main["ok_total"]
+                and item["measured_ms"] == main["last_ok_ms"]
+                for item in samples
+            ),
+            "noise_measurement_conflict",
+        )
     elif "noise" in meta:
         require(meta["noise"] is None, "unexpected_noise")
     return result
+
+
+def _gas_reading(value: Any, snapshot: dict) -> dict:
+    raw = obj(value, "invalid_gas_reading")
+    require(
+        snapshot["sensor"] == "BME680"
+        and "probes" not in snapshot
+        and snapshot["settings"]["gas_enabled"]
+        and snapshot["cycle_seq"] > 0
+        and all(
+            c["cycles_total"] == snapshot["cycle_seq"]
+            for c in snapshot["channels"].values()
+        ),
+        "gas_cycle_conflict",
+    )
+    channel = snapshot["channels"]["gas"]
+    status = number(raw.get("status"), maximum=255)
+    resistance = number(raw.get("resistance"), maximum=2**32 - 1)
+    error, voc = raw.get("error"), raw.get("voc")
+    require(
+        type(error) is int
+        and -128 <= error <= 127
+        and isinstance(voc, str)
+        and voc in {"updated", "warming", "cooling", "unavailable"},
+        "invalid_gas_reading",
+    )
+    ok = channel["state"] == "ok"
+    metrics = {m["metric"]: m for m in snapshot["metrics"]}
+    require(
+        channel["state"] == "error"
+        or (
+            ok
+            and status & GAS_FLAGS == GAS_FLAGS
+            and resistance > 0
+            and error == 0
+            and voc != "unavailable"
+            and metrics["gas_resistance"]["value"] == resistance
+        ),
+        "invalid_gas_success",
+    )
+    for name in ("gas_resistance", "gas_baseline", "voc_spikes_today"):
+        m = metrics[name]
+        require(
+            m["seq"] == channel["ok_total"]
+            and m["measured_ms"] == channel["last_ok_ms"]
+            and (m["state"] == "ok") == ok,
+            "gas_measurement_conflict",
+        )
+    identities = {
+        (metrics[k]["seq"], metrics[k]["measured_ms"], metrics[k]["state"])
+        for k in VOC_ESTIMATES
+    }
+    require(len(identities) == 1, "voc_identity_conflict")
+    seq, measured, state = identities.pop()
+    if ok:
+        if voc == "updated":
+            require(
+                state == "ok" and measured == channel["last_ok_ms"],
+                "voc_update_missing",
+            )
+        else:
+            require(
+                (not seq and state == "warming")
+                or (seq and state == "waiting" and measured < channel["last_ok_ms"]),
+                "voc_cache_conflict",
+            )
+    return dict(status=status, resistance=resistance, error=error, voc=voc)
 
 
 def _failures(value: Any, snapshot: dict) -> dict:
@@ -421,9 +503,9 @@ def _noise(value: Any, snapshot: dict) -> dict:
         pause_seq != 0 or (pause_start is None and excluded == 0),
         "pause_sequence_conflict",
     )
-    interval = obj(value.get("interval"), "missing_noise_interval")
+    raw_interval = obj(value.get("interval"), "missing_noise_interval")
     interval = {
-        k: number(interval.get(k), maximum=MAX_CLOCK)
+        k: number(raw_interval.get(k), maximum=MAX_CLOCK)
         for k in (
             "start_ms",
             "end_ms",
@@ -432,6 +514,14 @@ def _noise(value: Any, snapshot: dict) -> dict:
             "open_gap_active_ms",
         )
     }
+    if "successful_blocks" in raw_interval or "level_sum_dba" in raw_interval:
+        blocks = number(raw_interval.get("successful_blocks"), maximum=success)
+        level_sum = number(raw_interval.get("level_sum_dba"), maximum=255 * blocks)
+        require(
+            not blocks or (last_ok is not None and last_ok >= interval["start_ms"]),
+            "noise_level_time_conflict",
+        )
+        interval.update(successful_blocks=blocks, level_sum_dba=level_sum)
     require(
         started <= interval["start_ms"] <= interval["end_ms"] == now
         and interval["start_ms"] <= interval["max_gap_end_ms"] <= now

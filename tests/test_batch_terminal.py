@@ -406,6 +406,54 @@ def test_tty_table_is_compact_aligned_and_colored(monkeypatch, no_color):
         assert second_frame == frame
 
 
+@pytest.mark.parametrize("no_color", [True, False])
+def test_final_acceptance_prioritizes_action_and_keeps_reason(
+    monkeypatch, tmp_path, no_color
+):
+    from altruist_tester.cli import _print_batch_result
+
+    output = TerminalOutput()
+    monkeypatch.setattr(sys, "stdout", output)
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    if no_color:
+        monkeypatch.setenv("NO_COLOR", "1")
+    slot = "urban-010203040506"
+    choice = dict(
+        decision="RETEST",
+        reason="POWER_ON_UNCONFIRMED",
+        action="Capture BOOT and HEALTH from a fresh power-on",
+    )
+    device = dict(
+        slot=slot, acceptance=choice, worker_returncode=0, verdict="PASS_CANDIDATE"
+    )
+    _print_batch_result(
+        dict(
+            devices=[device],
+            devices_passed=1,
+            devices_warned=0,
+            devices_failed=0,
+            acceptance_counts={"RETEST": 1},
+        ),
+        tmp_path,
+        slots=(slot,),
+    )
+    raw = output.getvalue()
+    text = re.sub(r"\x1b\[[0-9;]*m", "", raw).split("Report:")[0]
+    assert text.startswith("Acceptance: 1 RETEST")
+    assert "DECISION" in text
+    assert next(line for line in text.splitlines() if line.startswith(slot)).split()[
+        1:4
+    ] == ["RETEST", "0", "technical=PASS_CANDIDATE"]
+    assert (
+        "[POWER_ON_UNCONFIRMED] Capture BOOT and HEALTH from a fresh power-on" in text
+    )
+    assert max(map(len, text.splitlines())) <= 80
+    assert "\x1b[32m" not in raw
+    assert ("\x1b[" in raw) is not no_color
+
+
 @pytest.mark.parametrize("tty", [False, True])
 def test_final_results_show_verdicts_and_short_reasons(monkeypatch, tmp_path, tty):
     from altruist_tester.cli import _print_batch_result
