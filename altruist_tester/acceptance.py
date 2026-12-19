@@ -218,19 +218,20 @@ def _single_recovered_cycle(details: dict) -> dict | None:
 def production_repeat(previous: dict, current: dict, duration_seconds: int) -> dict:
     """Apply the linked slot decision without changing either capture's findings."""
     choice = current["acceptance"]
-    prior = previous.get("acceptance") or {}
+    prior = previous["acceptance"]
     if choice["decision"] == "FAIL" or choice["reason"] == "IDENTITY_CONFLICT":
         return choice
-    if prior.get("decision") in ("FAIL", "HOLD"):
-        if choice["decision"] == "PASS" or choice["reason"] == "SENSOR_RECOVERY_RETEST":
-            return decision(
-                "production",
-                "HOLD",
-                "PRIOR_BLOCKER",
-                "Review the previous hold or failure before proceeding",
-            )
-        return choice
-    if prior.get("reason") != "SENSOR_RECOVERY_RETEST":
+    if prior["decision"] in ("FAIL", "HOLD"):
+        if choice["decision"] == "HOLD":
+            return choice
+        # A later retry sees only its immediate predecessor.
+        return decision(
+            "production",
+            "HOLD",
+            "PRIOR_BLOCKER",
+            "Review the previous hold or failure before proceeding",
+        )
+    if prior["reason"] != "SENSOR_RECOVERY_RETEST":
         return choice
 
     earlier = previous["measurement_coverage"]["recovery"]
@@ -249,12 +250,13 @@ def production_repeat(previous: dict, current: dict, duration_seconds: int) -> d
             "MULTIPLE_SENSOR_INCIDENTS",
             "Review both sensor incidents before proceeding",
         )
-    if choice["decision"] != "PASS":
+    if choice["decision"] == "HOLD":
         return choice
 
     elapsed = current.get("capture_elapsed_seconds")
     if (
-        duration_seconds != PRODUCTION_REPEAT_SECONDS
+        choice["decision"] != "PASS"
+        or duration_seconds != PRODUCTION_REPEAT_SECONDS
         or not isinstance(elapsed, (int, float))
         or not PRODUCTION_REPEAT_SECONDS <= elapsed < float("inf")
         or current.get("findings_count") != 0
@@ -264,7 +266,7 @@ def production_repeat(previous: dict, current: dict, duration_seconds: int) -> d
             "production",
             "HOLD",
             "SENSOR_RETEST_INCOMPLETE",
-            "Verify the original incident and a clean 90 min production repeat",
+            "Review this attempt and link a 90 min repeat to the original incident",
         )
     return decision(
         "production",

@@ -897,6 +897,9 @@ config = "{PROFILE}"
         ("different", "HOLD", "MULTIPLE_SENSOR_INCIDENTS"),
         ("prior_fail", "HOLD", "PRIOR_BLOCKER"),
         ("prior_hold", "HOLD", "PRIOR_BLOCKER"),
+        ("prior_fail_then_gap", "HOLD", "PRIOR_BLOCKER"),
+        ("prior_hold_then_missing", "HOLD", "PRIOR_BLOCKER"),
+        ("recovery_then_gap", "HOLD", "PRIOR_BLOCKER"),
         ("independent", "FAIL", "PANIC"),
     ],
 )
@@ -941,6 +944,7 @@ config = "{PROFILE.with_name("urban.example.toml")}"
         sensor_incident=incident,
         shipment_authorized=False,
     )
+    case, _, interruption = case.partition("_then_")
     if case in ("prior_fail", "prior_hold"):
         choice.update(decision=case[6:].upper(), reason="UNRELATED")
     device = dict(
@@ -1012,6 +1016,7 @@ config = "{PROFILE.with_name("urban.example.toml")}"
         for invalid in (
             {"device_id": None},
             {"capture_elapsed_seconds": 3599},
+            {"acceptance": {**choice, "reason": ""}},
             {"acceptance": {**choice, "sensor_incident": {**incident, "cycle_seq": 0}}},
             {"map_check": {"route": "cps", "mode": "required"}},
             {
@@ -1032,9 +1037,30 @@ config = "{PROFILE.with_name("urban.example.toml")}"
             assert runner.invoke(app, args).exit_code == 2
         report.write_bytes(original)
         assert not started
+    if interruption:
+        interrupted = capture(DAMAGE)
+        interrupted["acceptance"] = assess_capture(
+            "production", "urban", MAC, interrupted
+        )
+        missing = interruption == "missing"
+        with monkeypatch.context() as patch:
+            patch_batch_worker_processes(
+                patch,
+                summaries_by_port={} if missing else {"/dev/left": interrupted},
+                returncodes_by_port={"/dev/left": 2 if missing else 1},
+            )
+            middle = runner.invoke(app, args)
+        assert middle.exit_code == (2 if missing else 1), middle.output
+        (retry,) = set(output.iterdir()) - {prior}
+        summary = json.loads((retry / "batch_summary.json").read_text())
+        assert summary["acceptance_counts"] == {"HOLD": 1}
+        if case == "recovery":
+            assert "SENSOR_RETEST_INCOMPLETE" in middle.output
+        args[args.index(str(prior))] = str(retry)
+    before = set(output.iterdir())
     result = runner.invoke(app, args)
     assert result.exit_code == int(case == "independent"), result.output
-    (batch,) = set(output.iterdir()) - {prior}
+    (batch,) = set(output.iterdir()) - before
     summary = json.loads((batch / "batch_summary.json").read_text())
     assert summary["acceptance_counts"] == {decision: 1}
     assert summary["devices"][0]["acceptance"]["reason"] == reason

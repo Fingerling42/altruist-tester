@@ -855,7 +855,11 @@ and driver-success telemetry before using hardware results for acceptance.
    summary. Time waiting for the USB port does not count.
 4. A repeated failure of the same channel gives FAIL. Another affected
    channel requires HOLD unless an independent failure already gives FAIL.
-   An earlier FAIL or HOLD still requires review. Technical verdicts and
+   An earlier FAIL or HOLD still requires review, even if an intervening
+   capture was interrupted. When the sensor repeat is incomplete, inspect
+   the interruption and link the next full repeat to the original
+   `SENSOR_RECOVERY_RETEST` batch. A clean capture linked only to the
+   interrupted attempt cannot close the incident. Technical verdicts and
    exit codes describe the current capture. A technical WARN can therefore
    accompany a linked FAIL. Preserve both reports and check history.
 

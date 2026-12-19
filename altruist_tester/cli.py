@@ -1178,6 +1178,18 @@ def _monitor_batch_workers(
         )
 
 
+def _valid_slot_decision(choice: object, mode: str) -> bool:
+    return (
+        isinstance(choice, dict)
+        and choice.get("mode") == mode
+        and choice.get("decision") in ("PASS", "RETEST", "HOLD", "FAIL")
+        and choice.get("shipment_authorized") is False
+        and all(
+            isinstance(choice.get(k), str) and choice[k] for k in ("reason", "action")
+        )
+    )
+
+
 def _write_final_batch_artifacts(
     artifacts: BatchArtifacts,
     *,
@@ -1201,33 +1213,23 @@ def _write_final_batch_artifacts(
             choice = device.get("acceptance")
             sound = artifacts.config.sound if device["model"] == "urban" else None
             response = (device.get("measurement_coverage") or {}).get("sound") or {}
-            if (
-                not isinstance(choice, dict)
-                or choice.get("mode") != mode
-                or choice.get("decision") not in ("PASS", "RETEST", "HOLD", "FAIL")
-                or choice.get("shipment_authorized") is not False
-                or not all(
-                    isinstance(choice.get(k), str) and choice[k]
-                    for k in ("reason", "action")
-                )
-                or (
-                    choice["decision"] == "PASS"
-                    and (
-                        not _is_passed_device(device)
-                        or device["worker_returncode"] != 0
-                        or device["status"] != "completed"
-                        or device["firmware_commit"] == "unknown"
-                        or (
-                            sound
-                            and (
-                                response.get("status") != "observed"
-                                or not sound.schedule().items() <= response.items()
-                            )
+            if not _valid_slot_decision(choice, mode) or (
+                choice["decision"] == "PASS"
+                and (
+                    not _is_passed_device(device)
+                    or device["worker_returncode"] != 0
+                    or device["status"] != "completed"
+                    or device["firmware_commit"] == "unknown"
+                    or (
+                        sound
+                        and (
+                            response.get("status") != "observed"
+                            or not sound.schedule().items() <= response.items()
                         )
-                        or _device_identity_value(device, "conflicts")
-                        or _device_identity_value(device, "device_id")
-                        != device["expected_mac"]
                     )
+                    or _device_identity_value(device, "conflicts")
+                    or _device_identity_value(device, "device_id")
+                    != device["expected_mac"]
                 )
             ):
                 if device["worker_returncode"] == 0 and not device.get("summary_error"):
@@ -1246,7 +1248,7 @@ def _write_final_batch_artifacts(
                         "INCOMPLETE_WORKER",
                         "Check worker and repeat this slot",
                     )
-            elif mode == "production" and artifacts.config.previous_device:
+            if mode == "production" and artifacts.config.previous_device:
                 device["acceptance"] = production_repeat(
                     artifacts.config.previous_device,
                     device,
@@ -1988,18 +1990,9 @@ def _retry_slot(config: BatchConfig, slot: str, previous: Path) -> BatchConfig:
         )
     prior = matches[0]
     choice = prior.get("acceptance")
-    if config.mode == "production" and (
-        not isinstance(choice, dict)
-        or choice.get("decision")
-        not in (
-            "RETEST",
-            "HOLD",
-            "FAIL",
-            "PASS",
-        )
-    ):
+    if config.mode == "production" and not _valid_slot_decision(choice, config.mode):
         raise typer.BadParameter(
-            "Missing previous decision", param_hint="--previous-batch"
+            "Missing or invalid previous decision", param_hint="--previous-batch"
         )
     if config.mode == "production" and choice.get("reason") == "SENSOR_RECOVERY_RETEST":
         if config.duration_seconds != PRODUCTION_REPEAT_SECONDS:
@@ -2009,9 +2002,7 @@ def _retry_slot(config: BatchConfig, slot: str, previous: Path) -> BatchConfig:
         _, minimum, maximum = ACCEPTANCE_WINDOWS["production"]
         try:
             eligible = (
-                choice["mode"] == "production"
-                and choice["decision"] == "RETEST"
-                and choice["shipment_authorized"] is False
+                choice["decision"] == "RETEST"
                 and prior["status"] == "completed"
                 and prior["verdict"] == "WARN"
                 and prior["worker_returncode"] == 0
