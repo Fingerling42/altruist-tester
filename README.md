@@ -197,6 +197,17 @@ INCOMPLETE means there is no final summary. Missing or damaged entries
 produce a warning and exit 2 alongside any readable results. Exit 0 means
 the search completed, including an empty search. No attempt clears another.
 
+Run `uv run altruist-tester history --runs-dir runs` without a MAC for
+group counts. Use a single archive with one copy per capture. The first
+result is the earliest recorded per expected MAC within each model and
+mode. All expected MACs in readable records enter the denominator, including
+conflicts and incomplete attempts. A repeat with a missing original cannot
+count as first PASS. The BUILD breakdown counts attempts by last reported
+firmware commit, including unknown builds. Planned slot minutes sum requested
+windows across devices, including interrupted attempts. They do not measure
+elapsed time. These counts describe the selected records only. They cannot
+establish shipment, return or hardware defect rates.
+
 Read the technical verdict and the operator decision together. The original
 findings and exit codes remain in effect. A transport problem can produce
 technical FAIL with a request to repeat that slot. A WARN can still block it.

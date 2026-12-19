@@ -153,3 +153,45 @@ def test_unreadable_slot_does_not_hide_other_failures(tmp_path):
     p.write_text(json.dumps(data))
     rows, errors = read_attempts(tmp_path)
     assert [r["expected"] for r in rows] == [MAC] and errors == [p]
+
+
+def test_counts_keep_first_result_and_link_only_matching_retry(tmp_path):
+    p = save(tmp_path, "original", slot="west")
+    data = json.loads(p.read_bytes())
+    device = data["devices"][0]
+    device.update(verdict="FAIL", firmware_commit="123abcd")
+    device["acceptance"].update(decision="RETEST", reason="SNAPSHOT_GAP")
+    p.write_text(json.dumps(data))
+    save(
+        tmp_path,
+        "repeat",
+        slot="west",
+        previous_batch="/path/original",
+        started_at="2026-12-02T10:00:00Z",
+        finished_at="2026-12-02T11:30:00Z",
+    )
+    save(
+        tmp_path,
+        "another",
+        mac=OTHER,
+        firmware_build={"last_build_event": {"commit": "123abcd"}},
+    )
+    result = CliRunner().invoke(app, ["history", "--runs-dir", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert "first PASS=1/2 (50.0%)" in result.output
+    assert "attempts=3, planned slot minutes=270" in result.output
+    assert "linked repeats: RETEST->PASS=1" in result.output
+    assert "BUILD 123abcd: PASS=1, RETEST=1" in result.output
+    assert MAC not in result.output
+
+
+def test_missing_original_is_not_a_first_pass_or_a_proven_retest(tmp_path):
+    save(tmp_path, "repeat", slot="west", previous_batch="/path/absent")
+    save(tmp_path, "open", mac=OTHER, finished_at=None)
+    save(tmp_path, "other-model", device_model="insight")
+    result = CliRunner().invoke(app, ["history", "--runs-dir", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert "production urban | expected MACs=2 | first PASS=0/2" in result.output
+    assert "INCOMPLETE=1, UNKNOWN=1" in result.output
+    assert "linked repeats: UNKNOWN->PASS=1" in result.output
+    assert "production insight | expected MACs=1 | first PASS=1/1" in result.output

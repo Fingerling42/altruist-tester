@@ -54,7 +54,7 @@ from altruist_tester.config import (
     validate_batch_config,
 )
 from altruist_tester.duration import DurationParseError, parse_duration_seconds
-from altruist_tester.history import read_attempts
+from altruist_tester.history import build_commit, quality_lines, read_attempts
 from altruist_tester.identity import detect_device_identity, normalize_device_id
 from altruist_tester.ports import SerialPortInfo, list_serial_ports
 from altruist_tester.progress import read_worker_status, write_worker_status
@@ -624,6 +624,7 @@ def _collect_device_result(
         "failed_checks": failed_checks,
         "upload_health": summary.get("upload_health"),
         "map_sends": summary.get("map_sends"),
+        "firmware_commit": build_commit(summary),
         "subsystem_health": summary.get("subsystem_health"),
         "sd_diagnostics": summary.get("sd_diagnostics"),
         "sensor_presence": summary.get("sensor_presence"),
@@ -695,6 +696,7 @@ def _batch_device_entry(device_result: dict[str, object]) -> dict[str, object]:
         "measurement_coverage": device_result.get("measurement_coverage"),
         "startup": device_result.get("startup"),
         "map_sends": device_result.get("map_sends"),
+        "firmware_commit": device_result.get("firmware_commit"),
         "datalog": {
             k: datalog[k] for k in ("attempts", "successes", "failures") if k in datalog
         },
@@ -1639,30 +1641,41 @@ def ports() -> None:
 
 @app.command()
 def history(
-    mac: Annotated[str, typer.Option("--mac", help="Full MAC from the unit label.")],
+    mac: Annotated[
+        str | None,
+        typer.Option("--mac", help="Full MAC for one unit instead of group counts."),
+    ] = None,
     runs_dir: Annotated[
         Path, typer.Option("--runs-dir", exists=True, file_okay=False, readable=True)
     ] = DEFAULT_OUTPUT_DIR,
 ) -> None:
-    """List acceptance attempts for one unit, oldest first."""
+    """Summarize acceptance attempts or list one unit, oldest first."""
     try:
-        expected = parse_mac(mac)
+        expected = parse_mac(mac) if mac is not None else None
     except ConfigError as exc:
         raise typer.BadParameter(str(exc), param_hint="--mac") from exc
     try:
         attempts, unreadable = read_attempts(runs_dir)
     except OSError as exc:
         raise typer.BadParameter(str(exc), param_hint="--runs-dir") from exc
-    typer.echo(f"Acceptance history for {expected}. No shipping authorization.")
+    if expected is None:
+        typer.echo(
+            "First recorded result per expected MAC, mode and model in this "
+            "directory. No shipping authorization."
+        )
+        for line in quality_lines(attempts):
+            typer.echo(line)
+    else:
+        typer.echo(f"Acceptance history for {expected}. No shipping authorization.")
     count = 0
-    for row in attempts:
+    for row in attempts if expected else ():
         if expected not in (row["expected"], row["observed"]):
             continue
         count += 1
         line = (
             f"{row['started']} {row['mode']} {row['duration']}s {row['model']} "
             f"{row['slot']} {row['decision']} [{row['reason']}] "
-            f"technical={row['verdict']}"
+            f"technical={row['verdict']} BUILD={row['commit']}"
         )
         if row["conflict"]:
             line += (
@@ -1675,7 +1688,7 @@ def history(
         if row["previous"]:
             line += f" previous={row['previous']}"
         typer.echo(terminal_text(line))
-    if not count:
+    if not attempts or (expected and not count):
         typer.echo("No matching acceptance attempts found.")
     for path in unreadable:
         typer.echo(

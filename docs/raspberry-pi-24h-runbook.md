@@ -193,6 +193,15 @@ uv run altruist-tester batch --config pair.toml --previous-batch runs/batch_ID \
    start against the approved configuration. Keep incomplete units aside.
    Store the completed record separately from the generated reports.
 
+For a shift review, run `uv run altruist-tester history --runs-dir runs`.
+Keep each batch or standalone capture only once in the chosen directory.
+Check incomplete records before comparing first PASS by model and mode.
+Compare linked repeats with their original results. Only explicit links to
+an earlier matching batch ID, slot, MAC, duration, mode and model establish
+the previous outcome. A repeat outside this archive starts from UNKNOWN.
+An independent later run does not establish a retry link. Check per-unit
+reports for firmware, profile and port changes.
+
 ## Checking network results
 
 Compare `map_sends` across slots. Check CPS and legacy attempts, HTTP

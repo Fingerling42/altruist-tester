@@ -1,11 +1,29 @@
 """Read the top-level acceptance results without following artifact paths."""
 
 import re
+from collections import Counter, defaultdict
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 
 from altruist_tester.artifacts import load_summary
 from altruist_tester.config import ACCEPTANCE_WINDOWS, BATCH_DEVICE_MODELS, parse_mac
+
+
+def build_commit(summary: dict) -> str:
+    """Expose the reported revision only, without raw BUILD fields."""
+    build = summary.get("firmware_build")
+    event = build.get("last_build_event") if isinstance(build, dict) else None
+    commit = (
+        event.get("commit")
+        if isinstance(event, dict)
+        else summary.get("firmware_commit")
+    )
+    return (
+        commit
+        if isinstance(commit, str) and re.fullmatch(r"[a-fA-F0-9]{7,40}", commit)
+        else "unknown"
+    )
 
 
 def _attempt(summary: dict, device: dict, path: Path) -> dict:
@@ -53,6 +71,8 @@ def _attempt(summary: dict, device: dict, path: Path) -> dict:
         raise ValueError("invalid acceptance decision")
     return dict(
         path=path,
+        batch_id=summary.get("batch_id"),
+        commit=build_commit(device),
         started=summary["started_at"],
         mode=mode,
         model=model,
@@ -99,6 +119,7 @@ def read_attempts(root: Path) -> tuple[list[dict], list[Path]]:
                 or type(summary["duration_sec"]) is not int
                 or not minimum <= summary["duration_sec"] <= maximum
                 or (path == batch) != ("batch_id" in summary)
+                or (path == batch and not isinstance(summary["batch_id"], str))
             ):
                 raise ValueError("invalid acceptance summary")
             devices = summary["devices"] if path == batch else [summary]
@@ -118,3 +139,45 @@ def read_attempts(root: Path) -> tuple[list[dict], list[Path]]:
             unreadable.append(path)
     attempts.sort(key=lambda row: datetime.fromisoformat(row["started"]))
     return attempts, unreadable
+
+
+def _counts(values) -> str:
+    return ", ".join(f"{key}={count}" for key, count in sorted(Counter(values).items()))
+
+
+def quality_lines(attempts: list[dict]) -> Iterator[str]:
+    """Keep first recorded results and explicit repeat outcomes separate."""
+    groups = defaultdict(list)
+    for row in attempts:
+        groups[row["mode"], row["model"]].append(row)
+    for (mode, model), rows in sorted(groups.items()):
+        first = {}
+        previous = {}
+        repeats = []
+        builds = defaultdict(list)
+        for row in rows:
+            mac = row["expected"]
+            result = "CONFLICT" if row["conflict"] else row["decision"]
+            first.setdefault(mac, "UNKNOWN" if row["previous"] else result)
+            builds[row["commit"]].append(result)
+            key = row["slot"], mac, row["duration"]
+            if row["previous"]:
+                prior = previous.get((row["previous"], key), "UNKNOWN")
+                repeats.append(f"{prior}->{result}")
+            if row["batch_id"]:
+                previous[row["batch_id"], key] = result
+        passed = sum(outcome == "PASS" for outcome in first.values())
+        yield (
+            f"{mode} {model} | expected MACs={len(first)} | "
+            f"first PASS={passed}/{len(first)} ({passed / len(first):.1%}) | "
+            f"first results: {_counts(first.values())}"
+        )
+        minutes = sum(r["duration"] for r in rows) / 60
+        yield (
+            f"  attempts={len(rows)}, planned slot minutes={minutes:g}, "
+            f"unconfirmed ID={sum(not r['observed'] for r in rows)}"
+        )
+        for commit, outcomes in sorted(builds.items()):
+            yield f"  BUILD {commit}: {_counts(outcomes)}"
+        if repeats:
+            yield f"  linked repeats: {_counts(repeats)}"

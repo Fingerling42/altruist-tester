@@ -467,6 +467,7 @@ def test_mode_from_generator_to_batch_worker_and_report(monkeypatch, tmp_path):
     assert summary["mode"] == "production" and summary["verdict"] == "FAIL"
     assert summary["devices"][0]["acceptance"] == details["acceptance"]
     assert summary["devices"][0]["startup"] == details["startup"]
+    assert summary["devices"][0]["firmware_commit"] == "abcdef0"
     assert "Startup: power_on, BOOT 9" in (batch / "batch_report.txt").read_text()
     assert summary["acceptance_counts"] == {"RETEST": 1}
     assert (
