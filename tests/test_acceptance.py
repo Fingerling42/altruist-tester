@@ -146,8 +146,12 @@ def test_probe_only_build_cannot_prove_measurement_failure(
     assert assess_capture("production", model, MAC, details)["reason"] == independent[2]
 
 
-def test_display_timeout_needs_visual_check_even_on_activity_profile():
-    code = "SUBSYSTEM_DISPLAY_EPD_STUCK_WARN"
+@pytest.mark.parametrize(
+    "reason",
+    ["epd_stuck", "busy_timeout", "epd_retry_timeout", "epd_retry_busy_released"],
+)
+def test_display_timeout_needs_visual_check_even_on_activity_profile(reason):
+    code = f"SUBSYSTEM_DISPLAY_{reason.upper()}_WARN"
     details = capture(("warn", "subsystem_health", code))
     details["sensor_observations"]["activity_only"] = ["BME680.gas"]
     details["sensor_observations"]["sensors"][0]["model"] = "insight"
@@ -155,6 +159,36 @@ def test_display_timeout_needs_visual_check_even_on_activity_profile():
     result = assess_capture("quick", "insight", MAC, details)
     assert (result["decision"], result["reason"]) == ("HOLD", code)
     assert "display" in result["action"]
+
+
+def test_failed_display_retry_remains_visible_after_later_release():
+    from altruist_tester.parsers.subsystem_events import parse_subsystem_event
+    from altruist_tester.rules.engine import _collect_subsystem_findings
+    from altruist_tester.rules.subsystems import check_subsystem_health
+
+    records = []
+    for reason in (
+        "busy_timeout",
+        "epd_stuck",
+        "busy_timeout",
+        "epd_retry_timeout",
+        "busy_timeout",
+        "epd_stuck",
+        "epd_retry_busy_released",
+    ):
+        level = "event" if reason == "epd_retry_busy_released" else "error"
+        line = f"[SUBSYSTEM] {level} subsystem=display reason={reason}"
+        records.append(parse_subsystem_event(line).as_event_payload())
+    report = check_subsystem_health(tuple(records))
+    assert report.status == "warn"
+    findings = _collect_subsystem_findings(report)
+    details = capture(*[(f.severity, f.rule, f.code) for f in findings])
+    details["sensor_observations"]["sensors"][0]["model"] = "insight"
+    details["firmware_build"]["last_build_event"]["model"] = "insight"
+    result = assess_capture("production", "insight", MAC, details)
+    assert result["decision"] == "HOLD"
+    assert result["reason"] == "SUBSYSTEM_DISPLAY_EPD_RETRY_TIMEOUT_WARN"
+    assert "retry" in result["action"]
 
 
 @pytest.mark.parametrize(

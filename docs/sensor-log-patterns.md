@@ -495,6 +495,22 @@ The profile rejects global `[cadence]` settings; effective intervals are explici
 per sensor. Delivery checks remain independent of local sensor measurements.
 
 
+### Display recovery
+
+On Insight the debug `[SUBSYSTEM]` records with `subsystem=display`
+describe the following stages of one possible incident.
+
+| Level | Reason | Evidence |
+| --- | --- | --- |
+| error | busy_timeout | A single BUSY wait exceeded 10 seconds, including during initialization or retry |
+| error | epd_stuck | A failed refresh triggered a reset and full refresh retry |
+| event | epd_retry_busy_released | BUSY was low at the end of the retry wait |
+| error | epd_retry_timeout | The retry also timed out |
+
+These are WARN reasons requiring visual review, including a retry seen
+without its start. Counts are per reason. A later BUSY release cannot
+clear a prior timeout or confirm the displayed image.
+
 ### SD UART diagnostics
 
 In debug captures, `events.jsonl` records `sd_diagnostic` with a one-based

@@ -149,6 +149,10 @@ reports waiting, the operator sees HOLD (`VOC_INITIAL_WAIT`). The technical
 cadence failure and exit code remain. A subsequent failing gap or independent
 sensor failure still requires investigation as FAIL.
 
+On Insight, a display BUSY timeout requires visual review. A failed
+full-refresh retry remains visible even if a later retry releases BUSY.
+Check the panel against fresh readings before closing the hold.
+
 All acceptance modes require a BUILD commit with 7–40 hexadecimal digits
 for PASS. A missing or malformed revision appears as unknown in history.
 Start production with `--wait-port` before applying power. A production PASS

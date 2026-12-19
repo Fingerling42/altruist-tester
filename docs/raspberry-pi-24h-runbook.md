@@ -175,9 +175,11 @@ uv run altruist-tester batch --config pair.toml --wait-port
    separate until reviewed. If a slot shows ERROR despite a worker exit of
    0, inspect `summary_error`, free disk space and the worker logs. Preserve
    the incomplete run, resolve any conflicting ID and repeat the slot.
-   After an EPD BUSY timeout, visually confirm the screen refreshes
-   and shows current readings. Recovery messages alone cannot
-   confirm the image. A quick check cannot clear a unit for shipment.
+   After an EPD BUSY timeout, visually confirm several screen changes
+   against current readings. If the full refresh retry also timed out,
+   inspect the display and repeat the check. BUSY release cannot confirm
+   the image. Several messages can describe the same incident. A quick
+   check cannot clear a unit for shipment.
 5. For a single-slot repeat, substitute the previous batch directory and the
    exact slot name from its report. Keep the model, MAC, mode and duration
    unchanged. Confirm the current port and profile, then remove `--dry-run`.

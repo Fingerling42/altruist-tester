@@ -272,13 +272,22 @@ def assess_capture(
         return decision(
             mode, "HOLD", "SD_COMMAND_ERROR", "Check card and verify file contents"
         )
-    if "SUBSYSTEM_DISPLAY_EPD_STUCK_WARN" in codes:
-        return decision(
-            mode,
-            "HOLD",
-            "SUBSYSTEM_DISPLAY_EPD_STUCK_WARN",
-            "Visually check display refresh after BUSY timeout",
-        )
+    for reason in (
+        "EPD_RETRY_TIMEOUT",
+        "EPD_STUCK",
+        "BUSY_TIMEOUT",
+        "EPD_RETRY_BUSY_RELEASED",
+    ):
+        code = f"SUBSYSTEM_DISPLAY_{reason}_WARN"
+        if code in codes:
+            return decision(
+                mode,
+                "HOLD",
+                code,
+                "Full refresh retry timed out. Inspect display and repeat the check"
+                if reason == "EPD_RETRY_TIMEOUT"
+                else "Visually check display refresh after BUSY timeout",
+            )
     if observations.get("activity_only"):
         probe = observations.get("gas_probe")
         if probe and probe["status"] in {"invalid", "stale", "valid_after_error"}:
