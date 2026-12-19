@@ -38,6 +38,33 @@ def _write_batch_config(
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+@pytest.mark.parametrize("preview", [True, False])
+def test_batch_rejects_colliding_slot_directories_before_creating_artifacts(
+    monkeypatch, tmp_path, preview
+):
+    profile = tmp_path / "profile.toml"
+    profile.touch()
+    output = tmp_path / "runs"
+    cfg = tmp_path / "batch.toml"
+    _write_batch_config(
+        cfg,
+        batch={"duration": "1s", "device_config": profile, "output_dir": output},
+        devices=[
+            {"slot": "rack / 1", "port": "/dev/test1"},
+            {"slot": "rack-1", "port": "/dev/test2"},
+        ],
+    )
+    started = []
+    patch_batch_worker_processes(monkeypatch, started=started)
+    monkeypatch.setattr("altruist_tester.cli.list_serial_ports", lambda: [])
+    result = CliRunner().invoke(
+        app, ["batch", "--config", str(cfg)] + (["--dry-run"] if preview else [])
+    )
+    assert result.exit_code == 2, result.output
+    assert "Duplicate device slot directory" in plain_output(result)
+    assert not output.exists() and not started
+
+
 def test_batch_dry_run_prints_planned_device_runs(monkeypatch, tmp_path):
     urban_profile = tmp_path / "urban.toml"
     insight_profile = tmp_path / "insight.toml"

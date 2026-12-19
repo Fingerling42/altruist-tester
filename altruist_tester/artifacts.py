@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -11,11 +10,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO
 
-from altruist_tester.config import BatchConfig, BatchDeviceConfig, parse_mac
+from altruist_tester.config import (
+    BatchConfig,
+    BatchDeviceConfig,
+    parse_mac,
+    safe_artifact_name,
+)
 from altruist_tester.samples import SensorSample, SensorSampleRecord
 
 ARTIFACT_FILENAMES = ("serial.log", "events.jsonl", "samples.jsonl")
-_RUN_ID_SAFE_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 
 
 def load_summary(path: Path) -> dict[str, Any]:
@@ -49,16 +52,7 @@ def _format_run_id_time(value: datetime) -> str:
 def device_hint_from_port(port: Path) -> str:
     """Build a filesystem-safe device hint from a serial port path."""
 
-    hint = port.name or "unknown"
-    hint = _RUN_ID_SAFE_RE.sub("-", hint).strip("-_.")
-    return hint or "unknown"
-
-
-def safe_artifact_name(value: str) -> str:
-    """Return a filesystem-safe name for an artifact directory segment."""
-
-    name = _RUN_ID_SAFE_RE.sub("-", value).strip("-_.")
-    return name or "unknown"
+    return safe_artifact_name(port.name)
 
 
 def _format_finding_line(finding: dict[str, Any]) -> str:

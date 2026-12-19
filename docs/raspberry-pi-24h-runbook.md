@@ -325,6 +325,8 @@ launch `batch`, whereas profile paths are relative to the TOML directory. Prefer
 an absolute output directory when launching from different SSH/tmux directories.
 Generation and preview do not create the artifact directory. Check the loaded
 values with `batch --config batch.toml --dry-run` before starting capture.
+For manual configs use distinct slot directory names. For example, `rack / 1`
+and `rack-1` both produce `rack-1` and fail preflight.
 
 To prepare before connecting devices, add an explicit `--port-template` matching
 your stand, for example

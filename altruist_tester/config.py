@@ -442,6 +442,11 @@ def _batch_device_config(
     )
 
 
+def safe_artifact_name(value: str) -> str:
+    """Return the directory segment used when reserving a worker slot."""
+    return re.sub(r"[^A-Za-z0-9_.-]+", "-", value).strip("-_.") or "unknown"
+
+
 def _validate_unique_batch_values(
     values: tuple[tuple[object, str], ...],
     *,
@@ -488,8 +493,10 @@ def validate_batch_config(config: BatchConfig) -> None:
             )
 
     _validate_unique_batch_values(
-        tuple((device.slot, device.slot) for device in config.devices),
-        name="slot",
+        tuple(
+            (safe_artifact_name(device.slot), device.slot) for device in config.devices
+        ),
+        name="slot directory",
     )
     _validate_unique_batch_values(
         tuple((device.port, device.slot) for device in config.devices),

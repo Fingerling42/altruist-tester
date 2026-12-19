@@ -643,7 +643,7 @@ all slots use the same tester profile.
 
 Batch config validation rejects:
 
-- empty or duplicate `slot` values;
+- empty slots or colliding directory names, including `rack / 1` and `rack-1`,
 - duplicate `port` values or paths resolving to the same port;
 - invalid or duplicate `expected_mac` values;
 - missing referenced tester profile files;
