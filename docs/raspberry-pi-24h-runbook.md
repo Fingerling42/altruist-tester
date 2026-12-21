@@ -666,6 +666,12 @@ capture budget; active old failures still fail. Uncertain attribution and
 missing bounded-history timestamps require coverage WARN unless a budget
 breach is already proven. BME680 gas and environmental budgets are separate.
 
+If the firmware reports `missing_debug_metric`, check its debug UART output
+before replacing hardware. Insight SCD4x must report fresh CO₂, temperature
+and humidity in each successful UART snapshot, even though only CO₂ is
+published from SCD4x. For `invalid_numeric`, inspect both the reading and
+the debug fields. Keep the failed attempt and repeat after correction.
+
 Use `measurement_coverage.recovery` to match each affected channel to its
 failure journal in the same boot. Times are milliseconds since device start.
 Check the reason, missing records and the recovery time after the last failure.
@@ -677,16 +683,16 @@ snapshot age of at least T + 60 seconds breaks the streak. Check the final
 age separately in the cadence report. Even three timely readings cannot
 clear a finding. For audio use the complete active windows below.
 
-For full Insight production, check `measurement_coverage.gas_readings.valid`
+For full Insight quick and production, check `measurement_coverage.gas_readings.valid`
 for at least three fresh physical readings and `updated` for the separate
 VOC calculation count. Check the driver, positive resistance, GAS_VALID
 and HEAT_STAB. For `GAS_EVIDENCE_INCOMPLETE`, verify the debug build and
 profile before repeating. With valid physical readings, `initial_wait`
-alone requires no repeat in production. Investigate later gaps independently.
+alone requires no repeat in quick or production. Investigate later gaps independently.
 
 For the separate VOC sample, run one Insight using the full profile and
 `--mode soak --duration 48h`. Review initial waiting, fresh estimates and
-later gaps. Quick and soak still require three fresh calculations and can
+later gaps. Soak requires three fresh calculations and can
 report `VOC_INITIAL_WAIT` for a late first calculation. The separate sample
 can run in parallel with production.
 

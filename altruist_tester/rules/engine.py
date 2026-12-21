@@ -465,7 +465,7 @@ def evaluate_rules(
     sensor_cadence = check_observation_cadence(
         stats.sensor_observations,
         config.reference_time,
-        allow_initial_voc_wait=config.mode == "production"
+        allow_initial_voc_wait=config.mode in {"quick", "production"}
         and config.device_model == "insight",
     )
     sensor_flatlines = check_sensor_flatlines(

@@ -55,8 +55,8 @@ uv run altruist-tester run --mode quick --port /dev/ttyACM1 \
 ```
 
 Read the decision and reason on the console and in the run's `report.txt`.
-On Insight, an initial wait for VOC estimates can leave a quick check
-incomplete even with working gas hardware.
+Insight can pass quick during initial VOC warmup with at least three fresh
+valid gas readings. Review the separate VOC calculation count in the report.
 
 ## Acceptance modes
 
@@ -161,8 +161,8 @@ They cannot supply the [UART settings](docs/sensor-log-patterns.md#expected-effe
   external speaker, follow the [sound procedure](docs/raspberry-pi-24h-runbook.md#urban-sound-check)
   before adding `--sound-rise-db` to production. The operator supplies the sound.
 - **Insight** needs gas enabled and at least three fresh valid physical
-  readings. Production allows initial waiting for VOC. Quick and soak also
-  need three new VOC calculations. A separate 48-hour soak on a sample
+  readings. Quick and production allow the initial wait for VOC estimates.
+  Soak requires three new VOC calculations. A separate 48-hour soak on a sample
   can run alongside production. See [gas evidence](docs/sensor-log-patterns.md#bme680-gas-measurements).
 - **Probe-only firmware** can use the [Urban activity](configs/urban-activity.example.toml)
   or [Insight activity](configs/insight-activity.example.toml) profile for
