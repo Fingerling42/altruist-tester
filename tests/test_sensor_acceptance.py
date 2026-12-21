@@ -80,11 +80,14 @@ def test_gas_warmup_and_cached_cooling_never_count_as_calculations():
 
 
 @pytest.mark.parametrize("calculations", [0, 1, 2, 3])
-def test_production_accepts_fresh_gas_during_initial_voc_wait(calculations):
+@pytest.mark.parametrize(
+    "mode,cycles,duration", [("quick", 4, 960), ("production", 18, 5400)]
+)
+def test_fresh_gas_during_initial_voc_wait(mode, cycles, duration, calculations):
     tracker = SensorObservationTracker(capture_started_at=START)
     series = SensorSampleSeries()
-    for i in range(1, 19):
-        updated = max(0, i - (18 - calculations))
+    for i in range(1, cycles + 1):
+        updated = max(0, i - (cycles - calculations))
         phase = "updated" if updated else "warming" if i % 2 else "cooling"
         data = gas_cycle(i, phase, updated)
         data["_observations"]["model"] = "insight"
@@ -97,10 +100,11 @@ def test_production_accepts_fresh_gas_during_initial_voc_wait(calculations):
         ):
             data["BME680"][name]["value"] = base + i % 2
         data["_observations"]["gas_reading"]["resistance"] = str(40000 + i % 2)
-        for sample in feed(tracker, data, i * 300):
+        elapsed = (i - 1) * 300 + 20 if mode == "quick" else i * 300
+        for sample in feed(tracker, data, elapsed):
             series.append(
                 SensorSampleRecord(
-                    ts=(START + timedelta(seconds=i * 300)).isoformat(),
+                    ts=(START + timedelta(seconds=elapsed)).isoformat(),
                     **sample.as_payload(),
                 )
             )
@@ -109,7 +113,7 @@ def test_production_accepts_fresh_gas_during_initial_voc_wait(calculations):
         lines_read=100,
         bytes_read=50000,
         first_line_elapsed_seconds=1,
-        last_line_elapsed_seconds=5400,
+        last_line_elapsed_seconds=duration,
         max_interline_gap_seconds=60,
         sensor_observations=report,
         sensor_series=series,
@@ -124,20 +128,21 @@ def test_production_accepts_fresh_gas_during_initial_voc_wait(calculations):
         stats,
         RuleEngineConfig(
             device_model="insight",
-            mode="production",
-            duration_seconds=5400,
+            mode=mode,
+            duration_seconds=duration,
             expected_metrics=("temperature",),
-            reference_time=START + timedelta(seconds=5400),
+            reference_time=START + timedelta(seconds=duration),
         ),
     )
     assert result.verdict == "PASS_CANDIDATE", result.findings
-    coverage = measurement_coverage(report, 5400)["gas_readings"]
-    assert coverage["valid"] == 18 and coverage["updated"] == calculations
+    coverage = measurement_coverage(report, duration)["gas_readings"]
+    assert coverage["valid"] == cycles and coverage["updated"] == calculations
     voc = [
         f for f in result.reports.sensor_cadence.findings if f.metric in VOC_ESTIMATES
     ]
     assert len(voc) == 3 and all(f.samples_count == calculations for f in voc)
-    assert cadence(tracker, 5400).status == "fail"
+    strict_status = "ok" if mode == "quick" and calculations == 3 else "fail"
+    assert cadence(tracker, duration).status == strict_status
 
 
 def test_production_preserves_later_voc_gap_and_physical_tail():

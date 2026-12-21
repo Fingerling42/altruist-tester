@@ -96,7 +96,7 @@ def _acceptance_coverage(details: dict[str, Any]) -> Iterator[str]:
         if item["status"] == "initial_wait":
             yield (
                 f"- {item['sensor']}/{item['metric']}: {item['samples_count']} fresh, "
-                "initial VOC wait allowed for production"
+                "initial VOC wait allowed with verified gas readings"
             )
             continue
         yield (

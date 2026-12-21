@@ -49,7 +49,7 @@ incomplete captures. For linked repeats use the **batch slot decision**.
   verify the opening.
 - [ ] Insight — record at least three fresh valid gas readings. Note new VOC
   calculations and initial waiting separately. Initial waiting alone is
-  acceptable in production.
+  acceptable in quick and production.
   Check several actual screen updates against current readings after a timeout.
 - [ ] Fitted card — compare a new CSV row per required sensor to this run.
   Record readback and persistence after a safe power cycle separately.

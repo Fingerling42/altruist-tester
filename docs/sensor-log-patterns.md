@@ -612,8 +612,8 @@ diagnostics cannot establish continuous availability.
 ### BME680 gas measurements
 
 The full Insight profile requires at least three fresh, valid gas readings.
-Quick and soak also require at least three new VOC calculations. Production
-allows the initial wait described below. An [activity profile](#acquisition-probes-and-limited-activity-profiles)
+Quick and production allow the initial wait described below.
+Soak requires at least three new VOC calculations. An [activity profile](#acquisition-probes-and-limited-activity-profiles)
 can only check the probe.
 
 The firmware uses a relative MOS/ABC scale. `voc_ppb` is reported in ppb
@@ -649,7 +649,7 @@ counts fresh successful physical conversions. `updated`, `warming` and
 and cooling cycles before the first estimate. Cached snapshots contribute
 no additional readings.
 
-In Insight production with at least three valid readings and no unavailable
+In Insight quick and production with at least three valid readings and no unavailable
 cycles, explicit initial waiting can yield cadence status `initial_wait` for
 the three estimates. Their late start or short series alone does not trigger a
 cadence or flatline warning. Missing intermediate data, later stale estimates,

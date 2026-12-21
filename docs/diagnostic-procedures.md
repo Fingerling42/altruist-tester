@@ -184,8 +184,8 @@ sensor measurements from UART v2 or ordinary debug sensor JSON. The summary
 keeps `health_records` separately from raw HEALTH tag counts. Insight also
 requires all six BME680 VOC/gas fields, including `voc_ppb`. During
 initial warmup, an Insight can lack numeric estimates and return
-`voc_gas_missing` here. [Production](sensor-log-patterns.md#bme680-gas-measurements)
-evaluates fresh physical gas conversions separately. This diagnostic
+`voc_gas_missing` here. [Quick and production](sensor-log-patterns.md#bme680-gas-measurements)
+evaluate fresh physical gas conversions separately. This diagnostic
 does not run the normal flatline, upload, freshness or acceptance rules.
 
 ## Exit codes and software validation

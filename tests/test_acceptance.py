@@ -213,8 +213,30 @@ def test_gas_physical_evidence_does_not_authorize_voc(status):
     )
 
 
+@pytest.mark.parametrize(
+    "reasons,hint",
+    [
+        (["missing_debug_metric"], "missing firmware debug metrics"),
+        (["invalid_numeric"], "sensor values and firmware debug fields"),
+        (["scd4x_read_timeout"], "Isolate device"),
+        (["missing_debug_metric", "scd4x_read_timeout"], "Isolate device"),
+    ],
+)
+def test_sensor_budget_preserves_failure_and_distinguishes_debug_data(reasons, hint):
+    details = capture(BUDGET)
+    details["sensor_observations"]["acceptance"] = {
+        "sensors": [{"sensor": "SCD4x", "failure_reasons": reasons}]
+    }
+    details["sensor_observations"]["sensors"][0]["model"] = "insight"
+    details["firmware_build"]["last_build_event"]["model"] = "insight"
+    result = assess_capture("quick", "insight", MAC, details)
+    assert result["decision"] == "FAIL" and result["reason"] == "SENSOR_ERROR_BUDGET"
+    assert hint in result["action"]
+
+
+@pytest.mark.parametrize("mode", ["quick", "production"])
 @pytest.mark.parametrize("cycles", [None, 0, 2, 3])
-def test_insight_pass_requires_confirmed_gas_cycles(cycles):
+def test_insight_pass_requires_confirmed_gas_cycles(mode, cycles):
     details = capture()
     details["sensor_observations"]["sensors"][0]["model"] = "insight"
     details["firmware_build"]["last_build_event"]["model"] = "insight"
@@ -222,15 +244,15 @@ def test_insight_pass_requires_confirmed_gas_cycles(cycles):
         details["measurement_coverage"] = {
             "gas_readings": {"valid": cycles, "updated": cycles}
         }
-    result = assess_capture("production", "insight", MAC, details)
+    result = assess_capture(mode, "insight", MAC, details)
     assert result["decision"] == ("PASS" if cycles == 3 else "HOLD")
     assert not result["shipment_authorized"]
 
 
 @pytest.mark.parametrize(
-    "mode,decision", [("production", "PASS"), ("soak", "HOLD"), ("quick", "HOLD")]
+    "mode,decision", [("production", "PASS"), ("soak", "HOLD"), ("quick", "PASS")]
 )
-def test_only_production_can_pass_on_valid_gas_before_first_voc(mode, decision):
+def test_initial_voc_wait_requires_valid_gas_and_does_not_pass_soak(mode, decision):
     details = capture()
     details["sensor_observations"]["sensors"][0]["model"] = "insight"
     details["firmware_build"]["last_build_event"]["model"] = "insight"
@@ -248,7 +270,11 @@ def test_only_production_can_pass_on_valid_gas_before_first_voc(mode, decision):
             == "POWER_ON_UNCONFIRMED"
         )
     details["startup"]["status"] = "power_on"
-    gas["valid"] = 0
+    gas["unavailable"] = 1
+    assert assess_capture(mode, "insight", MAC, details)["decision"] == "HOLD"
+    gas.update(unavailable=0, initial_wait=0)
+    assert assess_capture(mode, "insight", MAC, details)["decision"] == "HOLD"
+    gas.update(initial_wait=2, valid=2)
     assert assess_capture(mode, "insight", MAC, details)["decision"] == "HOLD"
 
 
@@ -256,7 +282,8 @@ def test_only_production_can_pass_on_valid_gas_before_first_voc(mode, decision):
     "case",
     ["initial", "subsequent", "physical", "gap", "budget", "resistance", "spikes"],
 )
-def test_deferred_first_voc_estimate_does_not_hide_device_failures(case):
+@pytest.mark.parametrize("mode", ["quick", "production"])
+def test_deferred_first_voc_estimate_does_not_hide_device_failures(case, mode):
     reasons = [("fail", "sensor_cadence", "SENSOR_CADENCE_BME680_VOC_PPB_FAIL")]
     if case == "budget":
         reasons.append(BUDGET)
@@ -286,7 +313,7 @@ def test_deferred_first_voc_estimate_does_not_hide_device_failures(case):
             )
         ]
     }
-    result = assess_capture("production", "insight", MAC, details)
+    result = assess_capture(mode, "insight", MAC, details)
     assert result["decision"] == ("HOLD" if case == "initial" else "FAIL")
     if case == "initial":
         assert result["reason"] == "VOC_INITIAL_WAIT"

@@ -317,9 +317,24 @@ def assess_capture(
             "SENSOR_READ_UNRECOVERED",
             "SENSOR_METRIC_UNRECOVERED",
         }:
-            return decision(
-                mode, "FAIL", f["code"], "Isolate device and inspect the failure"
-            )
+            action = "Isolate device and inspect the failure"
+            if f["code"] in {
+                "SENSOR_ERROR_BUDGET",
+                "SENSOR_READ_UNRECOVERED",
+                "SENSOR_METRIC_UNRECOVERED",
+            }:
+                reasons = {
+                    reason
+                    for sensor in observations.get("acceptance", {}).get("sensors", [])
+                    for reason in sensor.get("failure_reasons", [])
+                }
+                if reasons == {"missing_debug_metric"}:
+                    action = (
+                        "Check missing firmware debug metrics and repeat the capture"
+                    )
+                elif reasons == {"invalid_numeric"}:
+                    action = "Check sensor values and firmware debug fields"
+            return decision(mode, "FAIL", f["code"], action)
     if probe_mismatch and not any(f["rule"] == "sensor_cadence" for f in failed):
         return decision(
             mode,
@@ -366,7 +381,8 @@ def assess_capture(
     gas = details.get("measurement_coverage", {}).get("gas_readings", {})
     # A late first calculation is distinct from losing an established series.
     deferred = set()
-    if model == "insight" and gas.get("initial_wait") and not gas["unavailable"]:
+    initial_wait = gas.get("initial_wait") and not gas["unavailable"]
+    if model == "insight" and initial_wait:
         deferred = {
             f"SENSOR_CADENCE_BME680_{row['metric'].upper()}_FAIL"
             for row in details.get("sensor_cadence", {}).get("findings", [])
@@ -500,7 +516,11 @@ def assess_capture(
             "GAS_EVIDENCE_INCOMPLETE",
             "Verify the driver, heater flags and three fresh gas readings",
         )
-    if model == "insight" and mode != "production" and gas.get("updated", 0) < 3:
+    if (
+        model == "insight"
+        and gas.get("updated", 0) < 3
+        and not (mode in {"quick", "production"} and initial_wait)
+    ):
         return decision(
             mode,
             "HOLD",
