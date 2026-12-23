@@ -30,6 +30,7 @@ class BuildEvent:
     language: str | None = None
     profile: str | None = None
     raw_fields: dict[str, str] | None = None
+    spliced: bool = False
 
     def as_event_payload(self) -> dict[str, Any]:
         """Return build identity as a JSON-friendly event payload."""
@@ -43,10 +44,13 @@ class BuildEvent:
             "language": self.language,
             "profile": self.profile,
             "raw_fields": self.raw_fields or {},
+            **({"spliced": True} if self.spliced else {}),
         }
 
 
-def build_event_from_fields(fields: dict[str, str]) -> BuildEvent:
+def build_event_from_fields(
+    fields: dict[str, str], *, spliced: bool = False
+) -> BuildEvent:
     """Build a :class:`BuildEvent` from parsed firmware key/value fields."""
 
     return BuildEvent(
@@ -58,6 +62,7 @@ def build_event_from_fields(fields: dict[str, str]) -> BuildEvent:
         language=fields.get("language"),
         profile=fields.get("profile"),
         raw_fields=fields,
+        spliced=spliced,
     )
 
 
@@ -71,4 +76,6 @@ def parse_build_event(line: str) -> BuildEvent | None:
     fields = parse_key_value_fields(match.group("fields"))
     if not fields:
         return None
-    return build_event_from_fields(fields)
+    # A second log tag can land inside a value or between two BUILD fields.
+    spliced = re.search(r"\[[A-Z0-9_]+\]", match["fields"]) is not None
+    return build_event_from_fields(fields, spliced=spliced)

@@ -206,8 +206,12 @@ review it for sensitive information before sharing any excerpts.
 | `serial.log` | Original UART bytes. Keep private and unchanged. |
 | `events.jsonl` and `samples.jsonl` | Structured events and fresh sensor measurements |
 
-For linked repeats the batch decision includes the previous attempt. The
-nested worker report describes the current capture alone.
+Read the operator decisions first. For linked repeats each batch slot includes
+its own previous attempt. The nested worker describes the current capture alone.
+If BUILD contains another log tag, `BUILD_DAMAGED` blocks acceptance. Review
+observed errors such as SD mount failures even when there is no sensor verdict.
+A shared UART warning flags multiple affected slots. Check power, cables
+and host capture before assigning a cause.
 
 ```bash
 uv run altruist-tester history --mac 01:02:03:04:05:06 --runs-dir runs
@@ -217,16 +221,38 @@ uv run altruist-tester batch-review runs/batch_ID
 
 Replace `runs/batch_ID` with the actual directory. History searches one
 output root for standalone mode runs and batch slots. Without a MAC it
-summarizes attempts by model, mode, firmware and USB path. Review incomplete
+summarizes attempts by model, mode, firmware and USB path. It flags brownouts
+on the same USB path across different confirmed units. Keep histories from
+different stands separate because USB paths can coincide. Review incomplete
 entries before interpreting first-pass counts. Batch review compares events
 across slots without changing verdicts. For matched environmental readings
 see [comparing units](docs/raspberry-pi-24h-runbook.md#comparing-units).
 
 ## Retesting
 
-Keep the previous directory intact. Substitute the original batch path and
-the slot from its report. Use the same mode, MAC, model and duration, subject
-to the sensor recovery rule below.
+Keep the previous directory intact. Use the same slot, mode, MAC, model and
+duration, subject to the sensor recovery rule below.
+
+**Mixed batch.** Add `previous_batch` inside each repeated `[[devices]]`
+entry in the new TOML. Omit it for fresh slots. Each directory is relative
+to the TOML file unless absolute. For example, in `runs/configs/production.toml`:
+
+```toml
+[[devices]]
+slot = "urban-010203040506"
+model = "urban"
+port = "/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_01:02:03:04:05:06-if00"
+expected_mac = "01:02:03:04:05:06"
+config = "../../configs/urban.example.toml"
+previous_batch = "../batch_ID"
+```
+
+Replace `batch_ID` with the actual directory. Run the normal
+[production batch](#production-batch) preview. Verify each link and every
+USB mapping. One invalid link stops the whole batch before capture.
+
+**Single-slot command.** Use a config without any `previous_batch` entries.
+Substitute the original batch directory and slot below.
 
 ```bash
 uv run altruist-tester batch --config runs/configs/production.toml \

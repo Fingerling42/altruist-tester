@@ -487,6 +487,7 @@ expected_mac = "{MAC}"
         ("wrong_usb", "HOLD"),
         ("unknown_usb", "HOLD"),
         ("changed_usb", "HOLD"),
+        ("damaged_build", "HOLD"),
         ("wrong_uart", "HOLD"),
         ("disconnect", "RETEST"),
         ("panic", "FAIL"),
@@ -511,6 +512,12 @@ def test_run_errors_preserve_exit_and_give_action(monkeypatch, tmp_path, case, a
         else b"[BUILD] profile=debug model=urban\n"
     )
     lines = [build]
+    if case == "damaged_build":
+        lines += [
+            b"[SUBSYSTEM] error subsystem=sd reason=mount_failed\n",
+            b"[BUILD] version=R-test[DEBUG] Starting refresh cycle\n",
+            b"[SUBSYSTEM] error subsystem=sd reason=mount_failed\n",
+        ]
     if case == "wrong_uart":
         lines.append(b"ChipId: 11:22:33:44:55:66\n")
     if case in {"panic", "mismatch"}:
@@ -583,6 +590,12 @@ def test_run_errors_preserve_exit_and_give_action(monkeypatch, tmp_path, case, a
         assert [f["code"] for f in summary["findings"]] == (
             [] if case == "disconnect" else ["PANIC"]
         )
+    if case == "damaged_build":
+        assert summary["acceptance"]["reason"] == "BUILD_DAMAGED"
+        assert summary["observed_errors"] == {"sd/mount_failed": 2}
+        assert summary["sd_diagnostics"]["errors"] == 2
+        assert "sd/mount_failed x2" in (run / "report.txt").read_text()
+        assert "Conflicting" not in result.output
     if case == "panic":
         assert summary["acceptance"]["reason"] == "PANIC"
     assert summary["mode"] == "quick" and summary["duration_sec"] == 960
@@ -1204,3 +1217,106 @@ config = "{PROFILE}"
     summary = json.loads(next(output.glob("*/batch_summary.json")).read_bytes())
     assert summary["devices"][0]["slot"] == "left"
     assert summary["acceptance_counts"] == {"RETEST": 1}
+
+
+def test_mixed_batch_links_only_named_slots(tmp_path, monkeypatch):
+    cfg = tmp_path / "batch.toml"
+    output = tmp_path / "runs"
+    text = f'[batch]\nmode = "production"\noutput_dir = "{output}"\n'
+    workers = {}
+    for i, slot in enumerate(("first", "second", "fresh")):
+        mac = f"01020304050{i}"
+        text += f"""[[devices]]
+slot = "{slot}"
+model = "urban"
+port = "/dev/{slot}"
+expected_mac = "{mac}"
+config = "{PROFILE.with_name("urban.example.toml")}"
+"""
+        worker = capture()
+        worker["status"] = "completed"
+        worker["device_identity"]["device_id"] = mac
+        worker["device_identity"].update(usb_device_id=mac, serial_log_device_ids=[mac])
+        worker["sensor_observations"]["sensors"][0]["device_id"] = mac
+        worker["acceptance"] = assess_capture("production", "urban", mac, worker)
+        workers[f"/dev/{slot}"] = worker
+        if slot == "fresh":
+            continue
+        prior = output / f"old-{slot}"
+        prior.mkdir(parents=True)
+        text += f'previous_batch = "runs/{prior.name}"\n'
+        device = dict(
+            slot=slot,
+            model="urban",
+            expected_mac=mac,
+            device_id=mac,
+            acceptance={
+                **worker["acceptance"],
+                "decision": "FAIL" if i == 0 else "RETEST",
+                "reason": "PANIC" if i == 0 else "POWER_ON_UNCONFIRMED",
+            },
+        )
+        (prior / "batch_summary.json").write_text(
+            json.dumps(
+                dict(
+                    batch_id=prior.name,
+                    started_at="2026-01-01T00:00:00Z",
+                    finished_at="2026-01-01T01:30:00Z",
+                    mode="production",
+                    duration_sec=5400,
+                    devices=[device],
+                )
+            )
+        )
+    started = []
+    patch_batch_worker_processes(
+        monkeypatch, started=started, summaries_by_port=workers
+    )
+    monkeypatch.setattr("altruist_tester.cli.list_serial_ports", lambda: [])
+    runner = CliRunner()
+    args = ["batch", "--config", str(cfg)]
+    for bad in [
+        text.replace("old-second", "old-first"),
+        text.replace("old-second", "missing"),
+        text.replace("runs/old-second", ""),
+        text.replace("[batch]", '[batch]\nprevious_batch = "old-second"'),
+        text.replace('mode = "production"', 'duration = "90m"'),
+        text.replace("010203040501", "010203040509"),
+    ]:
+        cfg.write_text(bad)
+        assert runner.invoke(app, args).exit_code == 2
+    cfg.write_text(text)
+    assert (
+        runner.invoke(
+            app,
+            args
+            + ["--previous-batch", str(output / "old-first"), "--retry-slot", "first"],
+        ).exit_code
+        == 2
+    )
+    preview = runner.invoke(app, args + ["--dry-run"])
+    assert preview.exit_code == 0 and preview.output.count("Previous batch:") == 2
+    assert not started
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert len(started) == 3
+    (batch,) = output.glob("batch_*")
+    data = json.loads((batch / "batch_summary.json").read_text())
+    assert "previous_batch" not in data
+    assert data["acceptance_counts"] == {"PASS": 2, "HOLD": 1}
+    for device in data["devices"]:
+        slot = device["slot"]
+        if slot == "fresh":
+            assert (
+                "previous_batch" not in device
+                and device["acceptance"]["decision"] == "PASS"
+            )
+        else:
+            assert device["previous_batch"] == str(output / f"old-{slot}")
+            assert device["acceptance"]["reason"] == (
+                "PRIOR_BLOCKER" if slot == "first" else "CAPTURE_COMPLETE"
+            )
+    history = runner.invoke(app, ["history", "--runs-dir", str(output)])
+    assert "FAIL->HOLD=1" in history.output
+    assert "RETEST->PASS=1" in history.output
+    assert "old-second" in (batch / "batch_report.txt").read_text()

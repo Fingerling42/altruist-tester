@@ -162,7 +162,13 @@ uv run altruist-tester batch --config runs/configs/pair.toml --dry-run
    A release build cannot supply the required measurements.
 4. Read DECISION in the final table and the action below each slot. The
    technical counts include failed runs due to setup or USB errors. Check
-   `batch_report.txt` for all findings. For RETEST check
+   `batch_report.txt` for all findings. A shared UART warning means at least
+   two slots had missing snapshots, malformed JSON, duplicate keys, oversized
+   lines or a damaged BUILD. Compare individual captures on a known good
+   connection. Keep the original decisions. For `BUILD_DAMAGED`, check the
+   raw log for joined messages and review any independent errors before
+   repeating. An SD mount error still needs investigation even if the
+   firmware check stopped evaluation. For RETEST check
    the cable, power and port, then run that slot alone with the same mode,
    MAC, model and profile. A `missing_serial_port` result includes a timed-out
    wait for a named port. Check enumeration and the configured path before
@@ -176,8 +182,18 @@ uv run altruist-tester batch --config runs/configs/pair.toml --dry-run
    inspect the display and repeat the check. BUSY release cannot confirm
    the image. Several messages can describe the same incident. A quick
    check cannot clear a unit for shipment.
-5. For a single-slot repeat, substitute the previous batch directory and the
-   exact slot name from its report. Keep the model, MAC and mode unchanged.
+5. To combine new units and repeats, put `previous_batch = "../batch_ID"`
+   inside each repeated `[[devices]]` block in the new file under
+   `runs/configs/`. Use the directory containing the earlier
+   `batch_summary.json`, relative to the config or absolute. Different slots
+   may point to different directories. Leave new units unlinked. Check each
+   slot and prior path with `batch --config runs/configs/pair.toml --dry-run`.
+   Use the normal launch in step 3. Check `devices[].previous_batch` and
+   `devices[].acceptance` in the final batch summary.
+
+   For a single-slot repeat using a config without links, substitute the
+   previous batch directory and the exact slot name from its report.
+   Keep the model, MAC and mode unchanged.
    Match the duration except for a [sensor recovery repeat](#repeating-a-recovered-sensor-cycle).
    Confirm the current port and profile. For production, power down the unit,
    remove `--dry-run` and repeat step 3 for this slot.
@@ -204,6 +220,9 @@ uv run altruist-tester batch --config runs/configs/pair.toml \
 
 For a shift review, run `uv run altruist-tester history --runs-dir runs`.
 Keep each batch or standalone capture only once in the chosen directory.
+Use one stand per directory. If two or more distinct confirmed devices had a
+BROWNOUT decision on the same USB path, history flags the path for inspection.
+Check the cable and power separately. A path can recur on different hosts.
 Check incomplete records before comparing first PASS by model and mode.
 Compare linked repeats with their original results. Only explicit links to
 an earlier matching batch ID, slot, MAC, mode, model and required repeat
@@ -735,8 +754,9 @@ mode or a separate technical capture. Never combine partial runs.
    timing limits. Only warnings explained by this cycle may remain.
 2. Set `[batch]` to `mode = "production"` and `duration = "90m"`. Keep
    the required Map route and any selected sound check with the same
-   threshold and a fresh cue. Use the single-slot command above with
-   `--previous-batch` pointing to the original batch. Check the dry run,
+   threshold and a fresh cue. Point the slot's `previous_batch` at the
+   original incident, or use the single-slot command with `--previous-batch`.
+   Check the dry run,
    then repeat from power off with `--wait-port`.
 3. Use the slot decision in the new batch report. The nested run describes
    the latest capture alone. A clean PASS with verified identity, power-on
