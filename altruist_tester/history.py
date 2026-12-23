@@ -74,6 +74,7 @@ def _attempt(summary: dict, device: dict, path: Path) -> dict:
         )
     ):
         raise ValueError("invalid acceptance decision")
+    previous = device.get("previous_batch") or summary.get("previous_batch")
     path_id = identity.get("by_path")
     port = (
         re.fullmatch(r"/dev/serial/by-path/([A-Za-z0-9_:.-]+)", path_id)
@@ -96,9 +97,7 @@ def _attempt(summary: dict, device: dict, path: Path) -> dict:
         reason=reason,
         verdict=device.get("verdict") or "-",
         duration=summary["duration_sec"],
-        previous=Path(summary["previous_batch"]).name
-        if summary.get("previous_batch")
-        else None,
+        previous=Path(previous).name if previous else None,
     )
 
 
@@ -160,8 +159,23 @@ def _counts(values) -> str:
 def quality_lines(attempts: list[dict]) -> Iterator[str]:
     """Keep first recorded results and explicit repeat outcomes separate."""
     groups = defaultdict(list)
+    brownouts = defaultdict(set)
     for row in attempts:
+        if (
+            row["usb_path"]
+            and row["observed"]
+            and not row["conflict"]
+            and row["decision"] == "FAIL"
+            and row["reason"] == "BROWNOUT"
+        ):
+            brownouts[row["usb_path"]].add(row["observed"])
         groups[row["mode"], row["model"]].append(row)
+    for port, units in sorted(brownouts.items()):
+        if len(units) >= 2:
+            yield (
+                f"Check power and cable: BROWNOUT on USB {port} across {len(units)} "
+                "confirmed devices. Verify the same stand was used."
+            )
     for (mode, model), rows in sorted(groups.items()):
         first = {}
         previous = {}

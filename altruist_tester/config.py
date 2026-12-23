@@ -40,6 +40,8 @@ class BatchDeviceConfig:
     expected_sensors: tuple[str, ...] = ()
     expected_metrics: tuple[str, ...] = ()
     expected_mac: str | None = None
+    previous_batch: Path | None = None
+    previous_device: dict | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,8 +58,6 @@ class BatchConfig:
     wait_port_timeout_seconds: int | None = 120
     devices: tuple[BatchDeviceConfig, ...] = ()
     mode: str | None = None
-    previous_batch: Path | None = None
-    previous_device: dict | None = None
     sound: SoundCheck | None = None
 
 
@@ -439,6 +439,9 @@ def _batch_device_config(
     table = _require_mapping(value, name)
     config = _path_value(table.get("config"), f"{name}.config", base_dir=base_dir)
     return BatchDeviceConfig(
+        previous_batch=_path_value(
+            table.get("previous_batch"), f"{name}.previous_batch", base_dir=base_dir
+        ),
         expected_mac=table.get("expected_mac"),
         slot=_required_string(table.get("slot"), f"{name}.slot"),
         port=cast(Path, _path_value(table.get("port"), f"{name}.port", required=True)),
@@ -555,6 +558,8 @@ def load_batch_config(path: Path, *, mode: str | None = None) -> BatchConfig:
     data = _load_toml(path)
     base_dir = path.parent
     batch = _require_mapping(data.get("batch"), "batch")
+    if "previous_batch" in batch or "previous_batch" in data:
+        raise ConfigError("Set previous_batch inside each repeated [[devices]] entry")
     if "mode" in batch:
         if mode is not None and batch["mode"] != mode:
             raise ConfigError("--mode conflicts with batch.mode")

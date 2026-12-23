@@ -104,3 +104,30 @@ def test_partial_release_contract_is_unsuitable(missing):
             sensor_samples_count=0,
         )
     assert "not evidence of a sensor defect" in firmware_profile_error(stats)
+
+
+def test_capture_warning_counts_slots_once():
+    from altruist_tester.artifacts import capture_warning
+
+    damaged = dict(
+        slot="one",
+        uart_issues={"invalid_json": 5},
+        snapshot_counts={"BME280": {"missed": 3}},
+    )
+    clean = dict(slot="two", uart_issues={})
+    assert not capture_warning([damaged, clean])
+    blocked = dict(slot="three", acceptance={"reason": "BUILD_DAMAGED"})
+    assert "2/3 slots (one, three)" in capture_warning([damaged, clean, blocked])
+
+
+def test_conflicting_intact_builds_still_block_with_a_spliced_record():
+    stats = build_stats("debug")
+    stats = replace(
+        stats,
+        build_event_records=(
+            {"version": "one", "profile": "debug"},
+            {"version": "two", "profile": "debug"},
+            {"spliced": True, "version": "test[DEBUG]"},
+        ),
+    )
+    assert "Conflicting [BUILD] version" in firmware_profile_error(stats)

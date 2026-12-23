@@ -164,11 +164,18 @@ def _late_signal_finding(
     )
 
 
+DAMAGED_BUILD = (
+    "Damaged [BUILD] contains another log tag. USB acceptance was not evaluated. "
+    "Check the serial capture and repeat from power-on."
+)
+
+
 def firmware_profile_error(stats: SerialLogStats) -> str | None:
     """Validate that captured BUILD metadata identifies a supported debug profile."""
     builds = list(stats.build_event_records)
     if stats.build_events.last_build is not None:
         builds.append(stats.build_events.last_build)
+    intact = [build for build in builds if not build.get("spliced")]
     for key in (
         "profile",
         "commit",
@@ -178,12 +185,14 @@ def firmware_profile_error(stats: SerialLogStats) -> str | None:
         "channel",
         "language",
     ):
-        values = {str(build[key]) for build in builds if build.get(key)}
+        values = {str(build[key]) for build in intact if build.get(key)}
         if len(values) > 1:
             return (
                 f"Conflicting [BUILD] {key} metadata; USB acceptance was not "
                 "evaluated. Capture one firmware build per run."
             )
+    if len(intact) != len(builds):
+        return DAMAGED_BUILD
     profiles = {str(build["profile"]) for build in builds if build.get("profile")}
     if profiles and not profiles <= {"debug", "release"}:
         return (

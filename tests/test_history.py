@@ -241,3 +241,33 @@ def test_history_groups_stand_paths_across_units_but_not_tty_names(tmp_path):
     for output in (result.output, history(tmp_path).output):
         assert "ttyACM" not in output and "/bad" not in output and "[2J" not in output
     assert "USB=pci-0000:00:14.0-usb-0:1.2:1.0" in history(tmp_path, OTHER).output
+
+
+def test_brownout_history_requires_distinct_confirmed_devices(tmp_path):
+    def record(name, mac, observed):
+        save(
+            tmp_path,
+            name,
+            mac=mac,
+            verdict="FAIL",
+            status="failed",
+            device_identity=dict(
+                device_id=observed, by_path="/dev/serial/by-path/pci-0:1.1"
+            ),
+            acceptance=dict(
+                mode="production",
+                decision="FAIL",
+                reason="BROWNOUT",
+                shipment_authorized=False,
+            ),
+        )
+
+    args = ["history", "--runs-dir", str(tmp_path)]
+    record("one", MAC, MAC)
+    record("again", MAC, MAC)
+    record("unknown", OTHER, None)
+    record("conflict", MAC, OTHER)
+    assert "Check power" not in CliRunner().invoke(app, args).output
+    record("two", OTHER, OTHER)
+    result = CliRunner().invoke(app, args)
+    assert "BROWNOUT on USB pci-0:1.1 across 2 confirmed devices" in result.output

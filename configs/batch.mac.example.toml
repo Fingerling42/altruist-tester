@@ -23,6 +23,9 @@ model = "urban"
 port = "/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_10:51:DB:01:0D:54-if00"
 config = "urban.example.toml"
 expected_mac = "10:51:DB:01:0D:54"
+# For a linked acceptance repeat only, set this inside the repeated slot.
+# Paths are relative to this file. Keep the original slot, model and MAC.
+# previous_batch = "../runs/batch_ID"
 
 # UNVERIFIED expected path until matching USB serial metadata is observed.
 [[devices]]

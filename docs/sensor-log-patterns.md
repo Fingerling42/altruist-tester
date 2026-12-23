@@ -198,6 +198,12 @@ Parser guidance:
   metadata warns and retains strict debug UART checks. With `--mode`,
   an explicit non-debug profile stops capture when BUILD arrives. Without
   a mode the tester checks the profile after recording.
+- A second uppercase or numeric log tag inside a BUILD record sets
+  `spliced = true`. The tester blocks acceptance with `BUILD_DAMAGED`
+  and exit 2. Conflicts between intact records take precedence. No sensor
+  verdict is assigned. `observed_errors` counts subsystem error messages
+  and keyword alerts captured up to that point. Several messages can describe
+  one incident. Inspect `sd_diagnostics` and the raw log separately.
 - A stage PASS requires a 7–40 digit hexadecimal commit. Production also
   needs a stable or testing channel and `startup.status = power_on`.
   Only a BOOT matched to HEALTH can confirm the power-on reset.

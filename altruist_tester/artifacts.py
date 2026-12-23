@@ -69,6 +69,44 @@ def _acceptance_line(choice: dict[str, Any]) -> str:
     )
 
 
+def observed_errors_line(details: dict) -> str:
+    errors = details.get("observed_errors") or {}
+    if not errors:
+        return ""
+    return "Observed errors (message counts): " + ", ".join(
+        f"{code} x{count}" for code, count in sorted(errors.items())
+    )
+
+
+def capture_warning(devices: list[dict]) -> str:
+    affected = []
+    for device in devices:
+        issues = device.get("uart_issues")
+        counts = device.get("snapshot_counts")
+        missed = isinstance(counts, dict) and any(
+            row.get("missed") for row in counts.values() if isinstance(row, dict)
+        )
+        if (
+            missed
+            or (
+                isinstance(issues, dict)
+                and any(
+                    issues.get(k)
+                    for k in ("invalid_json", "duplicate_json_key", "line_too_long")
+                )
+            )
+            or (device.get("acceptance") or {}).get("reason") == "BUILD_DAMAGED"
+        ):
+            affected.append(device["slot"])
+    if len(affected) < 2:
+        return ""
+    return (
+        f"UART gaps or malformed records on {len(affected)}/{len(devices)} slots "
+        f"({', '.join(affected)}). Check the shared capture setup before retesting. "
+        "Cause unconfirmed."
+    )
+
+
 def _acceptance_coverage(details: dict[str, Any]) -> Iterator[str]:
     yield f"Expected: {details['device_model']} {details['expected_mac']}"
     if details.get("capture_interrupted"):
@@ -76,7 +114,11 @@ def _acceptance_coverage(details: dict[str, Any]) -> Iterator[str]:
         for finding in details["findings"]:
             yield _format_finding_line(finding)
     if "verdict" not in details:
-        yield "Incomplete capture. No full-window verdict."
+        yield (
+            "No sensor verdict. Check BUILD and capture."
+            if "observed_errors" in details
+            else "Incomplete capture. No full-window verdict."
+        )
         return
     if details["acceptance"]["mode"] == "quick":
         yield "Short screen only. Production and long-term stability unverified."
@@ -520,6 +562,8 @@ def _append_final_report_details(lines: list[str], details: dict[str, Any]) -> N
                     f"- commit: {build.get('commit')}",
                 ]
             )
+    if observed := observed_errors_line(details):
+        lines.append(observed)
     if isinstance(subsystem_health, dict):
         lines.extend(
             [
@@ -867,6 +911,11 @@ def _batch_device_summary(device_artifacts: BatchDeviceArtifacts) -> dict[str, A
         "slot": device.slot,
         "slot_dir": str(device_artifacts.output_dir),
         **(
+            {"previous_batch": str(device.previous_batch)}
+            if device.previous_batch
+            else {}
+        ),
+        **(
             {"expected_mac": parse_mac(device.expected_mac)}
             if device.expected_mac
             else {}
@@ -923,8 +972,8 @@ def _write_batch_summary(
         summary["finished_at"] = format_timestamp(finished_at)
     if message is not None:
         summary["message"] = message
-    if artifacts.config.previous_batch:
-        summary["previous_batch"] = str(artifacts.config.previous_batch)
+    if len(artifacts.devices) == 1 and artifacts.devices[0].device.previous_batch:
+        summary["previous_batch"] = str(artifacts.devices[0].device.previous_batch)
     if worker_results:
         summary["workers"] = list(worker_results)
     if device_results:
@@ -964,6 +1013,8 @@ def _append_batch_report_device_details(
             f"  report: {device.get('report_txt') or 'unknown'}",
         ]
     )
+    if prior := device.get("previous_batch"):
+        lines.append(f"  Previous batch: {prior}")
     if choice := device.get("acceptance"):
         lines.append("  " + _acceptance_line(choice))
     usb_serial = device.get("usb_serial")
@@ -1066,8 +1117,7 @@ def _write_batch_report(
     )
     if artifacts.config.mode:
         lines.append(f"Mode: {artifacts.config.mode}")
-    if artifacts.config.previous_batch:
-        lines.append(f"Previous batch: {artifacts.config.previous_batch}")
+    if any(d.device.previous_batch for d in artifacts.devices):
         lines.append(
             "Only SENSOR_RECOVERY_CLEARED closes a single recovered sensor incident."
         )
@@ -1088,6 +1138,17 @@ def _write_batch_report(
     if aggregate and aggregate.get("acceptance_counts"):
         counts = aggregate["acceptance_counts"]
         lines.append("Acceptance: " + ", ".join(f"{n} {k}" for k, n in counts.items()))
+        lines.extend(["", "Operator decisions (no shipping authorization):"])
+        for device in aggregate["devices"]:
+            choice = device["acceptance"]
+            lines.append(
+                f"  {choice['decision']:<6} {device['slot']} "
+                f"[{choice['reason']}] {choice['action']}"
+            )
+            if observed := observed_errors_line(device):
+                lines.append(f"         {observed}")
+        if warning := capture_warning(aggregate["devices"]):
+            lines.extend(["", warning])
     lines.extend(["", "Devices:"])
     if aggregate is not None and isinstance(aggregate.get("devices"), list):
         for device in aggregate["devices"]:
